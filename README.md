@@ -82,12 +82,12 @@ main "$@"
 
 The complete theological hierarchy:
 
-| Layer | Language |
-|---|---|
-| Interactive use | Fish |
-| Expressing intent | Lisp |
-| Compilation target | Bash |
-| Reference backend | Brainfuck, purely out of spite |
+| Layer              | Language                       |
+|--------------------|--------------------------------|
+| Interactive use    | Fish                           |
+| Expressing intent  | Lisp                           |
+| Compilation target | Bash                           |
+| Reference backend  | Brainfuck, purely out of spite |
 
 ## Quick start
 
@@ -98,10 +98,10 @@ The complete theological hierarchy:
 
 Write a `foo.bel` file. It opens in `bash-source-mode`, where:
 
-| Key | Command |
-|---|---|
-| `C-c C-c` | show the compiled output |
-| `C-c C-r` | compile and run it |
+| Key       | Command                         |
+|-----------|---------------------------------|
+| `C-c C-c` | show the compiled output        |
+| `C-c C-r` | compile and run it              |
 | `C-c C-k` | compile to `foo.sh`, executable |
 
 From the command line:
@@ -127,58 +127,58 @@ form or macro is a command: `(ls -la ($ dir))` is `ls -la "$dir"`.
 
 ### Words
 
-| Form | Bash | Notes |
-|---|---|---|
-| `"text"`, `42`, `sym` | `text`, `'two words'` | quoted only if needed |
-| `:verbose`, `:v` | `--verbose`, `-v` | keywords are flags |
-| `($ name)` | `"$name"` | `out-dir` becomes `out_dir` |
-| `($ name "dflt")` | `"${name:-dflt}"` | |
-| `(arg 1)`, `(arg 1 "x")` | `"$1"`, `"${1:-x}"` | |
-| `(args)`, `(args 2)` | `"$@"`, `"${@:2}"` | whole word only |
-| `(nargs)`, `(status)` | `$#`, `$?` | |
-| `(@ xs)` | `"${xs[@]}"` | whole word only |
-| `(length xs)`, `(aref xs i)` | `${#xs[@]}`, `${xs[i]}` | |
-| `(concat a b …)` | one word | |
-| `(sub cmd …)` | `"$(cmd)"` | |
-| `(+ a 1)`, `(arith e)` | `"$(( a + 1 ))"` | also `- * / % **` |
-| `(glob "*.el")` | `*.el` | spaces etc. escaped |
-| `(raw "…")` | verbatim | the escape hatch |
-| `(elisp expr)` | value of `expr` | evaluated at compile time |
+| Form                         | Bash                    | Notes                       |
+|------------------------------|-------------------------|-----------------------------|
+| `"text"`, `42`, `sym`        | `text`, `'two words'`   | quoted only if needed       |
+| `:verbose`, `:v`             | `--verbose`, `-v`       | keywords are flags          |
+| `($ name)`                   | `"$name"`               | `out-dir` becomes `out_dir` |
+| `($ name "dflt")`            | `"${name:-dflt}"`       |                             |
+| `(arg 1)`, `(arg 1 "x")`     | `"$1"`, `"${1:-x}"`     |                             |
+| `(args)`, `(args 2)`         | `"$@"`, `"${@:2}"`      | whole word only             |
+| `(nargs)`, `(status)`        | `$#`, `$?`              |                             |
+| `(@ xs)`                     | `"${xs[@]}"`            | whole word only             |
+| `(length xs)`, `(aref xs i)` | `${#xs[@]}`, `${xs[i]}` |                             |
+| `(concat a b …)`             | one word                |                             |
+| `(sub cmd …)`                | `"$(cmd)"`              |                             |
+| `(+ a 1)`, `(arith e)`       | `"$(( a + 1 ))"`        | also `- * / % **`           |
+| `(glob "*.el")`              | `*.el`                  | spaces etc. escaped         |
+| `(raw "…")`                  | verbatim                | the escape hatch            |
+| `(elisp expr)`               | value of `expr`         | evaluated at compile time   |
 
 ### Statements
 
-| Form | Notes |
-|---|---|
-| `(progn …)` | sequence |
-| `(setq x v y w)` | global assignment; `(setq xs (list a b))` makes an array |
-| `(local x v)`, `(setq-local x v)` | `local` in functions; `setq-local` falls back to global at top level |
-| `(export X v)`, `(defconst X v)` | `export`, `readonly` |
-| `(push w xs)`, `(incf i)`, `(decf i 2)` | |
-| `(if c then else…)`, `(when c …)`, `(unless c …)`, `(cond (c …) … (t …))` | `cond` becomes an `elif` chain |
-| `(while c …)`, `(until c …)` | |
-| `(for (x w…) …)`, `(dolist (x w…) …)` | |
-| `(dotimes (i n) …)` | arithmetic `for` |
-| `(case w (("a" "b") …) ((glob "*.c") …) (t …))` | |
-| `(defun name (a &optional b (c "dflt") &rest more) "doc" …)` | parameters become `local`s |
-| `(pipe a b c)` | |
-| `(and …)`, `(or …)`, `(not c)` | grouped as needed |
-| `(redirect form (> f) (2>& 1))` | inline in commands too: `(echo hi (>> log))` |
-| `(subshell …)`, `(background …)` | |
-| `(call name args…)` | call a command, bypassing special forms and macros |
-| `(comment "…")`, `(raw "…")` | |
+| Form                                                                      | Notes                                                                |
+|---------------------------------------------------------------------------|----------------------------------------------------------------------|
+| `(progn …)`                                                               | sequence                                                             |
+| `(setq x v y w)`                                                          | global assignment; `(setq xs (list a b))` makes an array             |
+| `(local x v)`, `(setq-local x v)`                                         | `local` in functions; `setq-local` falls back to global at top level |
+| `(export X v)`, `(defconst X v)`                                          | `export`, `readonly`                                                 |
+| `(push w xs)`, `(incf i)`, `(decf i 2)`                                   |                                                                      |
+| `(if c then else…)`, `(when c …)`, `(unless c …)`, `(cond (c …) … (t …))` | `cond` becomes an `elif` chain                                       |
+| `(while c …)`, `(until c …)`                                              |                                                                      |
+| `(for (x w…) …)`, `(dolist (x w…) …)`                                     |                                                                      |
+| `(dotimes (i n) …)`                                                       | arithmetic `for`                                                     |
+| `(case w (("a" "b") …) ((glob "*.c") …) (t …))`                           |                                                                      |
+| `(defun name (a &optional b (c "dflt") &rest more) "doc" …)`              | parameters become `local`s                                           |
+| `(pipe a b c)`                                                            |                                                                      |
+| `(and …)`, `(or …)`, `(not c)`                                            | grouped as needed                                                    |
+| `(redirect form (> f) (2>& 1))`                                           | inline in commands too: `(echo hi (>> log))`                         |
+| `(subshell …)`, `(background …)`                                          |                                                                      |
+| `(call name args…)`                                                       | call a command, bypassing special forms and macros                   |
+| `(comment "…")`, `(raw "…")`                                              |                                                                      |
 
 Redirection specs are `(> w)`, `(>> w)`, `(< w)`, `(<<< w)`, `(2> w)`,
 `(2>> w)`, `(&> w)`, `(>& 2)`, `(2>& 1)` and `(<& 0)`.
 
 ### Tests
 
-| Form | Bash |
-|---|---|
-| `(test ($ n) -lt 3)` | `[[ "$n" -lt 3 ]]` (operator symbols pass through) |
-| `(file-exists-p f)` `(file-directory-p f)` `(file-regular-p f)` … | `[[ -e … ]]` `-d` `-f` `-r` `-w` `-x` `-L` |
-| `(string= a b)`, `(string/= a b)`, `(string-empty-p s)` | `==`, `!=`, `-z`, matched literally |
-| `(string-prefix-p "--" s)`, `(string-suffix-p ".el" s)` | `[[ "$s" == --* ]]` |
-| `(< a b)` `(= a b)` `(/= a b)` … | `(( a < b ))`; bare symbols are variables |
+| Form                                                              | Bash                                               |
+|-------------------------------------------------------------------|----------------------------------------------------|
+| `(test ($ n) -lt 3)`                                              | `[[ "$n" -lt 3 ]]` (operator symbols pass through) |
+| `(file-exists-p f)` `(file-directory-p f)` `(file-regular-p f)` … | `[[ -e … ]]` `-d` `-f` `-r` `-w` `-x` `-L`         |
+| `(string= a b)`, `(string/= a b)`, `(string-empty-p s)`           | `==`, `!=`, `-z`, matched literally                |
+| `(string-prefix-p "--" s)`, `(string-suffix-p ".el" s)`           | `[[ "$s" == --* ]]`                                |
+| `(< a b)` `(= a b)` `(/= a b)` …                                  | `(( a < b ))`; bare symbols are variables          |
 
 ### Errors and cleanup
 
@@ -197,16 +197,16 @@ status is preserved.
 
 Standard macros, all defined with `bash-defmacro` in `bash.el`:
 
-| Macro | Does |
-|---|---|
-| `(strict)` | `set -euo pipefail` |
-| `(main …)` | defines `main` and calls it with `"$@"`, so Bash parses the whole script first |
-| `(message …)` | print to stderr, like Emacs in batch mode |
-| `(error …)`, `(die …)` | print to stderr and `exit 1` |
-| `(ignore-errors …)` | run until the first failure, then carry on |
-| `(silently …)`, `(to-stderr …)` | `>/dev/null 2>&1`, `>&2` |
-| `(command-exists-p c)`, `(require-commands c…)` | |
-| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens |
+| Macro                                               | Does                                                                           |
+|-----------------------------------------------------|--------------------------------------------------------------------------------|
+| `(strict)`                                          | `set -euo pipefail`                                                            |
+| `(main …)`                                          | defines `main` and calls it with `"$@"`, so Bash parses the whole script first |
+| `(message …)`                                       | print to stderr, like Emacs in batch mode                                      |
+| `(error …)`, `(die …)`                              | print to stderr and `exit 1`                                                   |
+| `(ignore-errors …)`                                 | run until the first failure, then carry on                                     |
+| `(silently …)`, `(to-stderr …)`                     | `>/dev/null 2>&1`, `>&2`                                                       |
+| `(command-exists-p c)`, `(require-commands c…)`     |                                                                                |
+| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens                                           |
 
 ### Macros
 
