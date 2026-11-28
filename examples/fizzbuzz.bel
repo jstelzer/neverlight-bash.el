@@ -1,0 +1,15 @@
+;;; fizzbuzz.bel --- arithmetic, loops, cond  -*- mode: bash-source -*-
+
+(strict)
+
+(defun fizzbuzz (n)
+  "Print FizzBuzz from 1 to N."
+  (local i 1)
+  (while (<= i n)
+    (cond ((= (% i 15) 0) (echo "FizzBuzz"))
+          ((= (% i 3) 0) (echo "Fizz"))
+          ((= (% i 5) 0) (echo "Buzz"))
+          (t (echo ($ i))))
+    (incf i)))
+
+(fizzbuzz (arg 1 15))

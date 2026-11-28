@@ -1,0 +1,12 @@
+# Tools for building bash.el.  Emacs comes from your system;
+# everything here is only needed for ./build.sh.
+[tools]
+shellcheck = "0.11.0"
+
+[tasks.build]
+description = "Byte-compile, compile examples, test, ShellCheck"
+run = "./build.sh"
+
+[tasks.bootstrap]
+description = "Recompile build.bel into build.sh"
+run = "./build.sh bootstrap"

@@ -1,0 +1,13 @@
+;;; hello.bel --- the obligatory  -*- mode: bash-source -*-
+
+(strict)
+
+(defun greet (name &optional (greeting "Hello"))
+  "Say GREETING to NAME."
+  (echo (concat ($ greeting) ", " ($ name) "!")))
+
+(main
+ (if (= (nargs) 0)
+     (greet "world")
+   (for (who (args))
+     (greet ($ who)))))

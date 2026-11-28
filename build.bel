@@ -1,0 +1,59 @@
+;;; build.bel --- bash.el's build system, written in bash.el  -*- mode: bash-source -*-
+
+;; build.sh is compiled from this file and committed, so a fresh clone
+;; can build.  To change the build, edit this file, then run
+;;
+;;   ./build.sh bootstrap
+;;
+;; which compiles build.bel with the bash.el in this checkout and
+;; replaces build.sh.  Yes, while it is running.  It is fine: the new
+;; file is renamed into place, and Bash keeps reading the old one.
+
+(strict)
+(cd (sub (dirname (arg 0))))
+
+(setq EMACS ($ EMACS "emacs")
+      SHELLCHECK ($ SHELLCHECK "shellcheck")
+      sources (list "bash.el" "bash-backend-bash.el" "bash-backend-brainfuck.el" "ob-bash-el.el"))
+
+(defun step (what)
+  (message "==> " ($ what)))
+
+(defun emacs-batch (&rest args)
+  (($ EMACS) -Q --batch -L "." (@ args)))
+
+(defun byte-compile ()
+  (step "byte-compiling, warnings are errors")
+  (unwind-protect
+      (emacs-batch :eval "(setq byte-compile-error-on-warn t)"
+                   -f batch-byte-compile (@ sources))
+    (rm -f -- (glob "*.elc"))))
+
+(defun run-tests ()
+  (step "running tests")
+  (emacs-batch -L test -l bash-test -f ert-run-tests-batch-and-exit))
+
+(defun examples ()
+  (step "compiling examples")
+  (emacs-batch -l bash -f bash-batch-compile (glob "examples/*.bel")))
+
+(defun lint ()
+  (step "shellchecking emitted code")
+  (if (command-exists-p ($ SHELLCHECK))
+      (($ SHELLCHECK) build.sh (glob "examples/*.sh"))
+    (message "shellcheck not found; skipping")))
+
+(defun bootstrap ()
+  (step "regenerating build.sh from build.bel, insufferably")
+  (emacs-batch -l bash -f bash-batch-compile build.bel))
+
+(main
+ (case (arg 1 "all")
+   ("all" (byte-compile) (examples) (run-tests) (lint))
+   ("compile" (byte-compile))
+   ("test" (run-tests))
+   ("examples" (examples))
+   ("lint" (lint))
+   ("bootstrap" (bootstrap))
+   (t (message "usage: " (arg 0) " [all|compile|test|examples|lint|bootstrap]")
+      (exit 2))))

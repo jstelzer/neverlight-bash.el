@@ -1,0 +1,15 @@
+;;; hello-bf.bel --- the reference backend  -*- mode: bash-source; bash-backend: brainfuck -*-
+
+;; Compiles to Brainfuck.  Run it with any interpreter, or with
+;; (bash-brainfuck-run (with-temp-buffer (insert-file-contents "hello-bf.bf") (buffer-string)))
+
+(setq name "world")
+(echo (concat "Hello, " ($ name) "!"))
+
+(dotimes (i 3)
+  (echo -n "Thou shalt not write Bash. "))
+(echo "")
+
+(comment "Variables are compile-time constants. Loops are real loops.")
+(setq commandment "Thou shalt emit Bash.")
+(echo ($ commandment))

@@ -1,0 +1,45 @@
+;;; backup.bel --- archive a directory, keep the newest N archives  -*- mode: bash-source -*-
+
+;; Usage: backup.sh SOURCE-DIR [DEST-DIR] [KEEP]
+;;
+;; The archive is written to a temp file first and only renamed into
+;; place once tar succeeds, so a failed run never leaves a truncated
+;; archive behind.  Old archives are pruned only after a successful run.
+
+(strict)
+(shopt -s nullglob)
+
+(defun usage ()
+  (message "usage: " (sub (basename (arg 0))) " SOURCE-DIR [DEST-DIR] [KEEP]")
+  (exit 2))
+
+(defun backup (src dest)
+  "Write a timestamped archive of SRC into DEST."
+  (local archive (concat ($ dest) "/backup-" (sub (date +%Y%m%dT%H%M%S)) ".tar.gz"))
+  (with-tempfile (partial (concat ($ dest) "/.partial.XXXXXX"))
+    (tar -czf ($ partial) -C (sub (dirname ($ src))) (sub (basename ($ src))))
+    (mv -- ($ partial) ($ archive)))
+  (message "wrote " ($ archive)))
+
+(defun prune (dest keep)
+  "Delete all but the newest KEEP archives in DEST.
+Timestamps sort lexically, so glob order is age order."
+  (local archives (list (concat ($ dest) "/backup-" (glob "*.tar.gz"))))
+  (local excess (- (length archives) keep))
+  (dotimes (i excess)
+    (message "pruning " (aref archives i))
+    (rm -f -- (aref archives i))))
+
+(main
+ (require-commands tar gzip)
+ (when (= (nargs) 0) (usage))
+ (local src (arg 1)
+        dest (arg 2 "./backups")
+        keep (arg 3 5))
+ (unless (file-directory-p ($ src))
+   (error "not a directory: " ($ src)))
+ (mkdir -p -- ($ dest))
+ (condition-case rc
+     (backup ($ src) ($ dest))
+   (error (error "backup failed with status " ($ rc) "; old archives kept")))
+ (prune ($ dest) ($ keep)))

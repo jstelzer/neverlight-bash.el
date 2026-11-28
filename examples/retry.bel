@@ -1,0 +1,31 @@
+;;; retry.bel --- macros: new control structures in a dozen lines  -*- mode: bash-source -*-
+
+;; A macro is Emacs Lisp that runs at compile time and returns
+;; bash.el forms.  The emitted Bash contains no trace of it.
+
+(defmacro retry (times &rest body)
+  "Run BODY up to TIMES times until it succeeds, backing off linearly."
+  `(progn
+     (setq-local attempt 1)
+     (until (progn ,@body)
+       (when (>= attempt ,times)
+         (error "giving up after " ,times " attempts"))
+       (message "attempt " ($ attempt) " failed; retrying in " ($ attempt) "s")
+       (sleep ($ attempt))
+       (incf attempt))))
+
+(defmacro with-lock (dir &rest body)
+  "Run BODY while holding a lock, using mkdir as the atomic primitive."
+  `(progn
+     (until (silently (mkdir ,dir))
+       (sleep 0.1))
+     (unwind-protect (progn ,@body)
+       (rmdir ,dir))))
+
+(strict)
+
+(main
+ (with-lock (concat ($ TMPDIR "/tmp") "/retry-example.lock")
+   (retry 3
+     (curl :fail :silent :show-error :output "/dev/null"
+           (arg 1 "https://example.com")))))
