@@ -89,12 +89,42 @@ The complete theological hierarchy:
 | Compilation target | Bash                           |
 | Reference backend  | Brainfuck, purely out of spite |
 
-## Quick start
+## Install
+
+Requires Emacs 29.1 or later. bash.el is not on MELPA yet.
+
+With `use-package` on Emacs 30 or later, straight from GitHub:
+
+```elisp
+(use-package bash
+  :vc (:url "https://github.com/jstelzer/neverlight-bash.el" :rev :newest))
+```
+
+On Emacs 29, run `M-x package-vc-install RET
+https://github.com/jstelzer/neverlight-bash.el` once, then use
+`(use-package bash)`.
+
+From a local checkout:
+
+```elisp
+(use-package bash
+  :load-path "/path/to/bash.el"
+  :mode ("\\.bel\\'" . bash-source-mode)
+  :commands (bash-compile-buffer bash-run-buffer bash-compile-file))
+```
+
+Or without `use-package`:
 
 ```elisp
 (add-to-list 'load-path "/path/to/bash.el")
 (require 'bash)
 ```
+
+The package is named `bash`, after `bash.el`, not after the repository.
+Backends load themselves the first time you use them. For Org Babel, see
+[Org Babel](#org-babel).
+
+## Quick start
 
 Write a `foo.bel` file. It opens in `bash-source-mode`, where:
 
@@ -293,6 +323,16 @@ what it should.
 
 ```elisp
 (org-babel-do-load-languages 'org-babel-load-languages '((bash-el . t)))
+```
+
+Or with `use-package`, alongside your other languages:
+
+```elisp
+(use-package ob-bash-el
+  :after org
+  :config
+  (add-to-list 'org-babel-load-languages '(bash-el . t))
+  (org-babel-do-load-languages 'org-babel-load-languages org-babel-load-languages))
 ```
 
 ```org
