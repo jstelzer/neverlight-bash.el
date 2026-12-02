@@ -819,12 +819,12 @@ Usage: emacs --batch -l bash -f bash-batch-compile [--backend NAME] FILE..."
 
 ;;;; ShellCheck
 
-(defun bash-shellcheck (script)
-  "Run ShellCheck on SCRIPT.  Return nil if clean, else its report."
+(defun bash-shellcheck (script &rest args)
+  "Run ShellCheck on SCRIPT with extra ARGS.  Return nil if clean, else its report."
   (with-temp-buffer
     (insert script)
-    (let ((code (call-process-region (point-min) (point-max) bash-shellcheck-program
-                                     t t nil "--shell=bash" "-")))
+    (let ((code (apply #'call-process-region (point-min) (point-max) bash-shellcheck-program
+                       t t nil "--shell=bash" (append args '("-")))))
       (unless (eql code 0) (buffer-string)))))
 
 ;;;; Editing

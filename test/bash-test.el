@@ -26,10 +26,27 @@
   "Compile FORMS to Bash, without the trailing newline."
   (string-trim-right (bash-compile forms) "\n"))
 
+(defvar bash-test--shellcheck-p
+  (ignore-errors (eql 0 (call-process bash-shellcheck-program nil nil nil "--version")))
+  "Non-nil if ShellCheck is available.")
+
+(defconst bash-test--shellcheck-run-args
+  '("--severity=warning"
+    ;; About the test program's own shape, not about what the compiler
+    ;; emitted: deliberately unused variables, unchecked cd, zero-arg calls.
+    "--exclude=SC2034,SC2120,SC2164")
+  "ShellCheck arguments for programs the tests run.
+Info-level notes are mostly about literals like '$HOME' that the
+quoting tests produce on purpose.")
+
 (defun bash-test--run (forms &rest args)
   "Compile FORMS to a program, run it with ARGS; return (STATUS . OUTPUT).
-OUTPUT combines stdout and stderr."
-  (let ((file (make-temp-file "bash-test" nil ".sh" (bash-compile-program forms))))
+OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
+  (let* ((program (bash-compile-program forms))
+         (report (and bash-test--shellcheck-p
+                      (apply #'bash-shellcheck program bash-test--shellcheck-run-args)))
+         (file (progn (when report (ert-fail (list "ShellCheck complained" report program)))
+                      (make-temp-file "bash-test" nil ".sh" program))))
     (unwind-protect
         (with-temp-buffer
           (let ((status (apply #'call-process bash-bash-program nil t nil file args)))
@@ -42,10 +59,6 @@ OUTPUT combines stdout and stderr."
     (unless (eql (car r) 0)
       (ert-fail (list "script failed" r (bash-compile-program forms))))
     (cdr r)))
-
-(defvar bash-test--shellcheck-p
-  (ignore-errors (eql 0 (call-process bash-shellcheck-program nil nil nil "--version")))
-  "Non-nil if ShellCheck is available.")
 
 (defun bash-test--shellcheck-clean (program)
   "Assert that PROGRAM passes ShellCheck."
@@ -61,13 +74,15 @@ OUTPUT combines stdout and stderr."
   (should (equal (bash-test--c '(echo "")) "echo ''"))
   (should (equal (bash-test--c '(echo "$HOME")) "echo '$HOME'"))
   (should (equal (bash-test--c '(printf "%s\n")) "printf $'%s\\n'"))
-  (should (equal (bash-test--c '(echo :verbose :v)) "echo --verbose -v")))
+  (should (equal (bash-test--c '(echo :verbose :v)) "echo --verbose -v"))
+  (should (equal (bash-test--c '(echo "done" "in")) "echo 'done' in")))
 
 (ert-deftest bash-test-expansion-quoting ()
   (should (equal (bash-test--c '(echo ($ x))) "echo \"$x\""))
   (should (equal (bash-test--c '(echo (concat ($ x) "_suffix"))) "echo \"${x}_suffix\""))
   (should (equal (bash-test--c '(echo (concat "\"$`\\" ($ x))))
                  "echo \"\\\"\\$\\`\\\\$x\""))
+  (should (equal (bash-test--c '(echo (concat ($ x) "[0]"))) "echo \"${x}[0]\""))
   (should (equal (bash-test--c '(echo ($ out-dir "/tmp"))) "echo \"${out_dir:-/tmp}\""))
   (should (equal (bash-test--c '(echo (arg 10))) "echo \"${10}\""))
   (should (equal (bash-test--c '(echo (@ xs))) "echo \"${xs[@]}\""))
