@@ -40,9 +40,18 @@ Bash before 4.4 treats an empty \"${array[@]}\" as unbound under
                      s "")
           "'"))
 
+(defconst bash-backend-bash--reserved-words
+  '("then" "else" "elif" "fi" "do" "done" "esac")
+  "Reserved words that continue or close a compound command.
+Quoted even where Bash would read them literally, so neither readers nor
+ShellCheck mistake an argument for syntax.  They are syntax errors as
+command names, so quoting never changes meaning.  Words like \"time\"
+are left alone: quoting one would turn the keyword into a command.")
+
 (defun bash-backend-bash--literal (s)
   "Quote the literal string S as a standalone word."
   (cond ((string-empty-p s) "''")
+        ((member s bash-backend-bash--reserved-words) (concat "'" s "'"))
         ((string-match-p bash-backend-bash--safe-re s) s)
         ((string-match-p "[[:cntrl:]]" s) (bash-backend-bash--ansi s))
         (t (concat "'" (string-replace "'" "'\\''" s) "'"))))
@@ -57,9 +66,11 @@ Bash before 4.4 treats an empty \"${array[@]}\" as unbound under
                             (lambda (m) (concat "\\" m)) s t t))
 
 (defun bash-backend-bash--name-char-p (part)
-  "Non-nil if PART starts with a character that could extend a variable name."
+  "Non-nil if PART starts with a character that could extend a variable reference.
+That is a name character, or \"[\", which reads as a subscript even
+though Bash itself does not take one without braces."
   (and (eq (car part) :lit)
-       (string-match-p "\\`[A-Za-z0-9_]" (cadr part))))
+       (string-match-p "\\`[[A-Za-z0-9_]" (cadr part))))
 
 (defun bash-backend-bash--plain-default-p (parts)
   "Non-nil if default PARTS can sit inside ${x:-...} without inner quotes."
