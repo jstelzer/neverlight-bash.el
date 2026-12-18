@@ -355,11 +355,17 @@ build.
 ```sh
 ./build.sh            # byte-compile (warnings are errors), examples, tests, ShellCheck
 ./build.sh test
+./build.sh check      # fail if build.sh or an example is stale; writes nothing
 ./build.sh bootstrap  # recompile build.bel into build.sh, while build.sh runs
 ```
 
 With [mise](https://mise.jdx.dev), `mise install` fetches the pinned ShellCheck
 and `mise run build` works too.
+
+`check` is `bash-batch-compile --check`, which works on any bash.el or
+Justfile Lisp source: it compiles without writing and exits 1 with a diff
+if the committed output differs. In a `.jel` file, `(check-justfile)`
+defines a recipe that does this for the justfile itself.
 
 `bootstrap` is a fixed point: running it on a current `build.sh` reproduces
 the file byte for byte. Set `EMACS` or `SHELLCHECK` to override the

@@ -338,10 +338,11 @@ OUTPUT is stdout only: just echoes linewise recipe lines to stderr."
             (cons status (buffer-string))))
       (delete-file file))))
 
-(defun bash-test--just-scripts-clean (forms)
-  "Assert every recipe body in FORMS passes ShellCheck."
-  (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms)))
-    (bash-test--shellcheck-clean (cdr s))))
+(defun bash-test--just-scripts-clean (forms &optional source)
+  "Assert every recipe body in FORMS, read from SOURCE, passes ShellCheck."
+  (let ((bash-current-source (or source "justfile.jel")))
+    (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms)))
+      (bash-test--shellcheck-clean (cdr s)))))
 
 (ert-deftest bash-test-just-linewise ()
   (should (equal (bash-test--j '(recipe check ()
@@ -488,6 +489,78 @@ r $a *more:
     (should (eql 0 (call-process bash-just-program nil nil nil "--justfile"
                                  (bash-output-file src 'just) "--summary")))))
 
+;;;; Checking generated files
+
+(defmacro bash-test--with-dir (var &rest body)
+  "Run BODY with VAR bound to a fresh temporary directory."
+  (declare (indent 1))
+  `(let ((,var (file-name-as-directory (make-temp-file "bash-test" t))))
+     (unwind-protect (progn ,@body) (delete-directory ,var t))))
+
+(defun bash-test--emacs (&rest args)
+  "Run this Emacs in batch with bash.el on the load path; return (STATUS . OUTPUT)."
+  (with-temp-buffer
+    (cons (apply #'call-process (expand-file-name invocation-name invocation-directory)
+                 nil t nil "-Q" "--batch" "-L" bash-test--root "-l" "bash" args)
+          (buffer-string))))
+
+(ert-deftest bash-test-check-file ()
+  (bash-test--with-dir dir
+    (let ((src (expand-file-name "justfile.jel" dir))
+          (out (expand-file-name "justfile" dir)))
+      (with-temp-file src (insert "(recipe r () (echo hi))\n"))
+      (should (string-match-p "does not exist" (bash-check-file src)))
+      (bash-compile-file src)
+      (should-not (bash-check-file src))
+      (with-temp-file out (insert-file-contents out) (goto-char (point-max)) (insert "# edit\n"))
+      (should (string-match-p "^-# edit$" (bash-check-file src)))
+      ;; --check writes nothing and reports through the exit status.
+      (let ((r (bash-test--emacs "-f" "bash-batch-compile" "--check" src)))
+        (should (eql (car r) 1))
+        (should (string-match-p "STALE" (cdr r))))
+      (should (string-match-p "# edit" (with-temp-buffer (insert-file-contents out)
+                                                         (buffer-string))))
+      (bash-compile-file src)
+      (should (equal (car (bash-test--emacs "-f" "bash-batch-compile" "--check" src)) 0))
+      ;; A broken source fails the check too.
+      (with-temp-file src (insert "(recipe r () (if))\n"))
+      (should (eql (car (bash-test--emacs "-f" "bash-batch-compile" "--check" src)) 1)))))
+
+(ert-deftest bash-test-deterministic ()
+  "Compiling is byte-stable: the check rail depends on it."
+  (dolist (src (cons (expand-file-name "build.bel" bash-test--root) (bash-test--examples)))
+    (should (equal (nth 2 (bash--compile-source src)) (nth 2 (bash--compile-source src))))
+    (should-not (string-search bash-test--root (nth 2 (bash--compile-source src))))))
+
+(ert-deftest bash-test-check-justfile-recipe ()
+  (let ((bash-current-source "x.jel"))
+    (let ((s (bash-test--j '(check-justfile :name foo))))
+      (should (string-prefix-p "# Fail if this justfile is not what x.jel compiles to.\nfoo:\n" s))
+      (should (string-suffix-p " --check x.jel" s))))
+  (should (string-match-p "--check y\\.jel$" (bash-test--j '(check-justfile :source "y.jel"))))
+  (should-error (bash-test--j '(check-justfile)) :type 'bash-compile-error))
+
+(ert-deftest bash-test-check-justfile-runs ()
+  "The generated rail passes on a fresh justfile and fails after a hand edit."
+  (skip-unless bash-test--just-p)
+  (bash-test--with-dir dir
+    (let ((src (expand-file-name "justfile.jel" dir))
+          (process-environment
+           (append (list (concat "BASH_EL=" bash-test--root)
+                         (concat "EMACS=" (expand-file-name invocation-name invocation-directory)))
+                   process-environment)))
+      (with-temp-file src (insert "(check-justfile)\n(recipe hi () (echo hi))\n"))
+      (let ((out (bash-compile-file src)))
+        (bash-test--just-scripts-clean (bash-read-forms
+                                        (with-temp-buffer (insert-file-contents src)
+                                                          (buffer-string))))
+        (cl-flet ((rail () (call-process bash-just-program nil nil nil
+                                         "--justfile" out "check-justfile")))
+          (should (eql (rail) 0))
+          (with-temp-file out (insert-file-contents out) (goto-char (point-max))
+                          (insert "\n# hand edit\n"))
+          (should-not (eql (rail) 0)))))))
+
 ;;;; Whole programs
 
 (defun bash-test--examples ()
@@ -513,7 +586,8 @@ r $a *more:
     (let ((text (with-temp-buffer (insert-file-contents src) (buffer-string))))
       (pcase (bash-source-backend text src)
         ('bash (bash-test--shellcheck-clean (bash-compile-program (bash-read-forms text))))
-        ('just (bash-test--just-scripts-clean (bash-read-forms text))))))
+        ('just (bash-test--just-scripts-clean (bash-read-forms text)
+                                              (file-name-nondirectory src))))))
   (bash-test--shellcheck-clean
    (bash-compile-program
     '((strict)

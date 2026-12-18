@@ -843,10 +843,16 @@ PROPS is a plist with:
   "Compile the list FORMS with BACKEND and return the code as a string."
   (funcall (plist-get (bash-get-backend backend) :emit) (bash-parse forms)))
 
+(defvar bash-current-source nil
+  "Name of the source file being compiled, or nil.
+Bound by `bash-compile-program', so macros can refer to it.")
+
 (cl-defun bash-compile-program (forms &key (backend bash-default-backend) source)
   "Compile FORMS into a complete program for BACKEND.
 SOURCE names the source file in the generated header."
-  (funcall (plist-get (bash-get-backend backend) :program) (bash-parse forms) source))
+  (let ((program-fn (plist-get (bash-get-backend backend) :program))
+        (bash-current-source source))
+    (funcall program-fn (bash-parse forms) source)))
 
 (defmacro bash (&rest forms)
   "Compile FORMS to Bash and return the code as a string."
@@ -890,20 +896,27 @@ implies (\".jel\" means just), else `bash-default-backend'."
         (funcall fn file)
       (concat (file-name-sans-extension file) (plist-get props :extension)))))
 
+(defun bash--compile-source (file &optional output backend)
+  "Compile the bash.el source FILE without writing anything.
+Return (OUTPUT BACKEND PROGRAM), where OUTPUT defaults to
+`bash-output-file' and BACKEND to `bash-source-backend'."
+  (let* ((text (with-temp-buffer
+                 (insert-file-contents file)
+                 (buffer-string)))
+         (backend (or backend (bash-source-backend text file))))
+    (list (or output (bash-output-file file backend))
+          backend
+          (bash-compile-program (bash-read-forms text)
+                                :backend backend
+                                :source (file-name-nondirectory file)))))
+
 (defun bash-compile-file (file &optional output backend)
   "Compile the bash.el source FILE.
 Write the result to OUTPUT, which defaults to `bash-output-file', and
 return OUTPUT.  BACKEND defaults to `bash-source-backend'."
   (interactive "fCompile bash.el file: ")
-  (let* ((text (with-temp-buffer
-                 (insert-file-contents file)
-                 (buffer-string)))
-         (backend (or backend (bash-source-backend text file)))
-         (output (or output (bash-output-file file backend)))
-         (program (bash-compile-program (bash-read-forms text)
-                                        :backend backend
-                                        :source (file-name-nondirectory file)))
-         (tmp (concat output ".tmp")))
+  (pcase-let* ((`(,output ,backend ,program) (bash--compile-source file output backend))
+               (tmp (concat output ".tmp")))
     ;; Write then rename, so a script may safely regenerate itself while running.
     (let ((coding-system-for-write 'utf-8-unix))
       (write-region program nil tmp nil 'silent))
@@ -913,20 +926,62 @@ return OUTPUT.  BACKEND defaults to `bash-source-backend'."
       (message "Wrote %s" output))
     output))
 
+(defcustom bash-diff-program "diff"
+  "Diff executable used by `bash-check-file' to show drift."
+  :type 'string)
+
+(defun bash-check-file (file &optional output backend)
+  "Check that OUTPUT is exactly what the bash.el source FILE compiles to.
+OUTPUT and BACKEND default as in `bash-compile-file'.  Write nothing.
+Return nil if OUTPUT is current, else a report: a unified diff from
+OUTPUT as it is to OUTPUT as it should be."
+  (pcase-let ((`(,output ,_ ,program) (bash--compile-source file output backend)))
+    (if (not (file-exists-p output))
+        (format "%s does not exist\n" output)
+      (let ((current (with-temp-buffer
+                       (let ((coding-system-for-read 'utf-8-unix))
+                         (insert-file-contents output))
+                       (buffer-string))))
+        (unless (equal current program)
+          (let ((fresh (make-temp-file "bash-el-check" nil nil program)))
+            (unwind-protect
+                (with-temp-buffer
+                  (call-process bash-diff-program nil t nil "-u"
+                                "--label" (concat output " (committed)")
+                                "--label" (format "%s (compiled from %s)"
+                                                  output (file-name-nondirectory file))
+                                output fresh)
+                  (if (zerop (buffer-size))
+                      (format "%s differs from what %s compiles to\n" output file)
+                    (buffer-string)))
+              (delete-file fresh))))))))
+
 (defun bash-batch-compile ()
   "Compile the files named on the command line.
-Usage: emacs --batch -l bash -f bash-batch-compile [--backend NAME] FILE..."
-  (let ((backend nil) (status 0))
+With --check, write nothing: instead fail, showing a diff, if any
+output is not exactly what its source compiles to.
+Usage:
+  emacs --batch -l bash -f bash-batch-compile [--check] [--backend NAME] FILE..."
+  (let ((backend nil) (check nil) (status 0))
     (while command-line-args-left
       (let ((arg (pop command-line-args-left)))
-        (if (equal arg "--backend")
-            (setq backend (intern (pop command-line-args-left)))
+        (cond
+         ((equal arg "--backend") (setq backend (intern (pop command-line-args-left))))
+         ((equal arg "--check") (setq check t))
+         (t
           (condition-case err
-              (princ (format "%s -> %s\n" arg (bash-compile-file arg nil backend)))
-            (bash-compile-error
+              (if (not check)
+                  (princ (format "%s -> %s\n" arg (bash-compile-file arg nil backend)))
+                (let ((drift (bash-check-file arg nil backend)))
+                  (if (not drift)
+                      (princ (format "%s: output up to date\n" arg))
+                    (setq status 1)
+                    (princ (format "%s: output is STALE; recompile it\n%s" arg drift)
+                           #'external-debugging-output))))
+            ((bash-compile-error file-error)
              (setq status 1)
              (princ (format "%s: %s\n" arg (error-message-string err))
-                    #'external-debugging-output))))))
+                    #'external-debugging-output)))))))
     (kill-emacs status)))
 
 ;;;; ShellCheck
