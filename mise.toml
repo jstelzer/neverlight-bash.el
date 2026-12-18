@@ -11,3 +11,7 @@ run = "./build.sh"
 [tasks.bootstrap]
 description = "Recompile build.bel into build.sh"
 run = "./build.sh bootstrap"
+
+[tasks.check]
+description = "Fail if build.sh or an example is stale"
+run = "./build.sh check"
