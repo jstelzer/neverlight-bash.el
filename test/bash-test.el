@@ -466,6 +466,21 @@ r $a *more:
     (should (equal (bash-test--just forms "all")
                    '(0 . "Hello, x y!\nmiddle\n1\n<a b>\n")))))
 
+(ert-deftest bash-test-just-rest-boundaries ()
+  "&rest keeps argument boundaries: no *$args export, which joins with spaces."
+  (skip-unless bash-test--just-p)
+  (let ((forms '((recipe each (&rest xs)
+                   (echo (length xs))
+                   (for (x (@ xs)) (printf "<%s>\\n" ($ x)))))))
+    (bash-test--just-scripts-clean forms)
+    (should-not (string-search "*$" (bash-compile forms :backend 'just)))
+    (should (equal (bash-test--just forms "each" "red blue" "green")
+                   '(0 . "2\n<red blue>\n<green>\n")))
+    (should (equal (bash-test--just forms "each" "red" "blue green")
+                   '(0 . "2\n<red>\n<blue green>\n")))
+    (should (equal (bash-test--just forms "each") '(0 . "0\n")))
+    (should (equal (bash-test--just forms "each" "") '(0 . "1\n<>\n")))))
+
 (ert-deftest bash-test-just-examples-parse ()
   "Every committed example justfile is one just accepts."
   (skip-unless bash-test--just-p)
