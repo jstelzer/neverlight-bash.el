@@ -261,6 +261,8 @@ in Emacs Lisp defines a macro for every program.
 - **A lone `.` is Lisp syntax.** `(emacs -L . foo)` reads as the dotted pair
   `(emacs -L foo)`. Write `"."`. This broke our own build system on day one,
   silently. ShellCheck caught it.
+- **A string is one word.** `(cargo "fmt --check")` is `cargo 'fmt --check'`,
+  which cargo will not recognise. Write `(cargo fmt :check)`.
 - **Strings are Lisp strings.** `"%s\n"` contains a real newline and is
   emitted as `$'%s\n'`. Write `"%s\\n"` for a literal backslash-n.
 - **`condition-case` and `unwind-protect` bodies run in a subshell.**

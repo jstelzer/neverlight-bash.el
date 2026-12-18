@@ -136,6 +136,8 @@
      (bash-backend-brainfuck--refuse node "Functions are a crutch"))
     (`(:try . ,_)
      (bash-backend-brainfuck--refuse node "Brainfuck programs do not fail. They just do something else"))
+    (`(:recipe . ,_)
+     (bash-backend-brainfuck--refuse node "Brainfuck is not a task runner. It is barely a task"))
     (_ (bash-backend-brainfuck--refuse node))))
 
 (defun bash-backend-brainfuck-emit (ast)

@@ -1,0 +1,266 @@
+;;; bash-backend-just.el --- Justfile backend for bash.el  -*- lexical-binding: t; -*-
+
+;; Copyright (c) 2026 Jason Stelzer
+;; SPDX-License-Identifier: MIT
+
+;;; Commentary:
+
+;; Justfile Lisp: compiles a .jel file of `recipe' forms into an
+;; ordinary justfile that needs neither Emacs nor bash.el to run.
+;;
+;;   (recipe check ()
+;;     (cargo fmt :check)
+;;     (cargo test :workspace))
+;;
+;;   (recipe all ()
+;;     :depends (check lint))
+;;
+;; Recipe bodies are compiled by the bash backend, so quoting and error
+;; handling mean exactly what they mean in a .bel file.  Every recipe
+;; runs under Bash with -euo pipefail:
+;;
+;; - A body of single-line statements (commands, pipelines, and/or,
+;;   tests, redirections) becomes a linewise recipe, one just line per
+;;   statement.  Each line is its own shell, so nothing carries over.
+;; - Anything else (control flow, assignments, functions,
+;;   condition-case, ...) becomes a shebang recipe: one Bash script.
+;;   :script t and :linewise t force a strategy.
+;;
+;; Parameters are exported (just's $ sigil), so the body reads them as
+;; ordinary variables, ($ target) -> "$target", and Bash does the
+;; quoting.  {{...}} interpolation is never emitted: it pastes values in
+;; unquoted.  An &rest parameter makes the recipe a script with
+;; [positional-arguments] and binds it as a Bash array.
+
+;;; Code:
+
+(require 'bash)
+(require 'bash-backend-bash)
+
+(defcustom bash-just-program "just"
+  "The just executable used to run compiled justfiles."
+  :type 'string
+  :group 'bash)
+
+(defconst bash-backend-just--indent "    "
+  "Indentation of recipe bodies, as `just --fmt' writes it.")
+
+(defconst bash-backend-just--shell
+  "set shell := [\"bash\", \"-euo\", \"pipefail\", \"-c\"]"
+  "Linewise recipe lines are Bash, not just's default sh.")
+
+(defconst bash-backend-just--script-header
+  '("#!/usr/bin/env bash" "set -euo pipefail")
+  "First lines of every shebang recipe.")
+
+(defun bash-backend-just--refuse (node why)
+  "Refuse to compile NODE, explaining WHY."
+  (bash-unsupported 'just node why))
+
+;;;; Just syntax
+
+(defun bash-backend-just--string (s)
+  "Render S as a just string literal."
+  (if (string-match-p "['[:cntrl:]]" s)
+      (concat "\""
+              (mapconcat (lambda (c)
+                           (pcase c
+                             (?\\ "\\\\") (?\" "\\\"") (?\n "\\n") (?\t "\\t") (?\r "\\r")
+                             ((pred (lambda (c) (or (< c 32) (= c 127)))) (format "\\u{%x}" c))
+                             (_ (char-to-string c))))
+                         s "")
+              "\"")
+    (concat "'" s "'")))
+
+(defun bash-backend-just--param (param)
+  "Render recipe PARAM for the recipe's header line."
+  (pcase param
+    (`(required ,name ,_) (concat "$" name))
+    (`(optional ,name ,default) (concat "$" name "=" (bash-backend-just--string default)))
+    (`(rest ,name ,_) (concat "*" name))))
+
+(defun bash-backend-just--dep (dep)
+  "Render dependency DEP."
+  (pcase-let ((`(,name ,args) dep))
+    (if (null args)
+        name
+      (format "(%s %s)" name
+              (mapconcat (lambda (a)
+                           (pcase a
+                             (`(:lit ,s) (bash-backend-just--string s))
+                             (`(:param ,n) n)))
+                         args " ")))))
+
+(defun bash-backend-just--header (name params deps after quiet)
+  "Render a recipe's NAME PARAMS: DEPS && AFTER line, @-prefixed if QUIET."
+  (concat (if quiet "@" "")
+          name
+          (mapconcat (lambda (p) (concat " " (bash-backend-just--param p))) params "")
+          ":"
+          (mapconcat (lambda (d) (concat " " (bash-backend-just--dep d))) deps "")
+          (if after
+              (concat " &&" (mapconcat (lambda (d) (concat " " (bash-backend-just--dep d)))
+                                       after ""))
+            "")))
+
+(defun bash-backend-just--body-line (line)
+  "Indent LINE as part of a recipe body, escaping just's {{ interpolation."
+  (if (string-empty-p line)
+      line
+    (concat bash-backend-just--indent (string-replace "{{" "{{{{" line))))
+
+;;;; Bodies
+
+(defconst bash-backend-just--line-kinds
+  '(:cmd :pipe :and :or :not :test :arith-test :redirect :subshell :raw :comment)
+  "Statement kinds that may stand as one line of a linewise recipe.
+Assignments, functions and backgrounded jobs are left out: each line
+runs in its own shell, so they would be gone by the next line.")
+
+(defun bash-backend-just--statements (body)
+  "The top-level statements of BODY."
+  (cond ((bash--empty-p body) nil)
+        ((eq (car body) :seq) (cdr body))
+        (t (list body))))
+
+(defun bash-backend-just--linewise (body)
+  "Return BODY as one line per statement, or a string saying why it cannot be."
+  (let ((out nil))
+    (catch 'no
+      (dolist (s (bash-backend-just--statements body))
+        (unless (memq (car s) bash-backend-just--line-kinds)
+          (throw 'no (format "%s carries state between lines" (car s))))
+        (let ((lines (let ((bash-backend-bash--counter 0)) (bash-backend-bash--stmt s))))
+          (when (cdr lines)
+            (throw 'no (format "%s spans lines" (car s))))
+          ;; just reads leading @ and - as its own prefixes, and a
+          ;; trailing backslash as a line continuation.
+          (when (string-match-p "\\`[@-]\\|\\\\\\'" (car lines))
+            (throw 'no (format "just would misread the line %S" (car lines))))
+          (push (car lines) out)))
+      (nreverse out))))
+
+(defun bash-backend-just--script (body params)
+  "Render BODY as a shebang script, binding any &rest parameter in PARAMS."
+  (let* ((i (cl-position 'rest params :key #'car))
+         (bind (and i (list :assign (nth 1 (nth i params))
+                            (list :array (list (list :word (list :args-from (1+ i)))))
+                            nil))))
+    (append bash-backend-just--script-header
+            (split-string (string-trim-right
+                           (bash-backend-bash-emit (if bind (bash--seq (list bind body)) body))
+                           "\n")
+                          "\n"))))
+
+(defun bash-backend-just--body (node)
+  "Return (KIND . LINES) for recipe NODE's body; KIND is linewise or script."
+  (pcase-let ((`(:recipe ,name ,_doc ,params ,_deps ,_after ,flags ,body) node))
+    (let* ((strategy (plist-get flags :strategy))
+           (rest (assq 'rest params))
+           (lines (and (not rest) (not (eq strategy 'script))
+                       (bash-backend-just--linewise body))))
+      (cond
+       ((and (listp lines) (not (eq strategy 'script)) (not rest))
+        (cons 'linewise lines))
+       ((eq strategy 'linewise)
+        (bash-backend-just--refuse
+         node (format "Recipe `%s' cannot be :linewise: %s" name
+                      (if rest "an &rest parameter needs a script" lines))))
+       (t (cons 'script (bash-backend-just--script body params)))))))
+
+(defun bash-backend-just-recipe-scripts (ast)
+  "Return an alist of (NAME . SCRIPT): each recipe body in AST as a Bash script.
+For linting: a linewise body becomes the script its lines would run as,
+and exported parameters are declared so ShellCheck knows they are set."
+  (mapcar
+   (lambda (node)
+     (pcase-let* ((`(:recipe ,name ,_ ,params . ,_) node)
+                  (`(,kind . ,lines) (bash-backend-just--body node))
+                  (decls (cl-loop for (k n) in params
+                                  unless (eq k 'rest)
+                                  collect (format ": \"${%s=}\"  # a recipe parameter" n))))
+       (cons name
+             (concat (string-join
+                      (if (eq kind 'script)
+                          (append (seq-take lines 2) decls (nthcdr 2 lines))
+                        (append bash-backend-just--script-header decls lines))
+                      "\n")
+                     "\n"))))
+   (seq-filter (lambda (s) (eq (car s) :recipe)) (bash-backend-just--statements ast))))
+
+;;;; Programs
+
+(defun bash-backend-just--recipe (node)
+  "Render recipe NODE as a list of lines."
+  (pcase-let ((`(:recipe ,name ,doc ,params ,deps ,after ,flags ,_body) node))
+    (let ((body (bash-backend-just--body node)))
+      (append
+       (when doc
+         (mapcar (lambda (l) (string-trim-right (concat "# " l))) (split-string doc "\n")))
+       (when (and (eq (car body) 'script) (assq 'rest params))
+         '("[positional-arguments]"))
+       (list (bash-backend-just--header name params deps after (plist-get flags :quiet)))
+       (mapcar #'bash-backend-just--body-line (cdr body))))))
+
+(defun bash-backend-just-emit (ast)
+  "Render AST, a list of recipes and comments, as the body of a justfile."
+  (let ((paragraphs
+         (mapcar (lambda (s)
+                   (pcase (car s)
+                     (:recipe (bash-backend-just--recipe s))
+                     (:comment (bash-backend-bash--stmt s))
+                     (_ (bash-backend-just--refuse
+                         s (concat "Only recipes and comments go at the top level of a"
+                                   " justfile; put commands inside a recipe")))))
+                 (bash-backend-just--statements ast))))
+    (if paragraphs
+        (concat (mapconcat (lambda (p) (string-join p "\n")) paragraphs "\n\n") "\n")
+      "")))
+
+(defun bash-backend-just-program (ast &optional source)
+  "Render AST as a complete justfile generated from SOURCE."
+  (let ((body (bash-backend-just-emit ast)))
+    (concat (if source
+                (format "# Generated by bash.el from %s. Edit that, not this.\n" source)
+              "# Generated by bash.el.\n")
+            "\n"
+            bash-backend-just--shell "\n"
+            (if (string-empty-p body) "" (concat "\n" body)))))
+
+(defun bash-backend-just-run (program)
+  "Run the default recipe of justfile PROGRAM and return its standard output.
+Recipes run in `default-directory'."
+  (let ((file (make-temp-file "bash-el" nil ".just" program))
+        (dir default-directory))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((code (call-process bash-just-program nil (list t nil) nil
+                                    "--justfile" file "--working-directory" dir)))
+            (unless (eql code 0)
+              (message "bash.el: just exited with status %s" code))
+            (buffer-string)))
+      (delete-file file))))
+
+(defun bash-backend-just-output (file)
+  "Output file for the .jel source FILE.
+justfile.jel becomes justfile, and so does .justfile.jel; others get .just."
+  (let ((base (file-name-sans-extension file)))
+    (if (member (downcase (file-name-nondirectory base)) '("justfile" ".justfile"))
+        base
+      (concat base ".just"))))
+
+(defun bash-backend-just-output-mode ()
+  "Major mode for showing a compiled justfile."
+  (funcall (or (seq-find #'fboundp '(just-ts-mode just-mode)) #'fundamental-mode)))
+
+(bash-define-backend 'just
+  :emit #'bash-backend-just-emit
+  :program #'bash-backend-just-program
+  :extension ".just"
+  :output #'bash-backend-just-output
+  :file-mode #o644
+  :major-mode #'bash-backend-just-output-mode
+  :run #'bash-backend-just-run)
+
+(provide 'bash-backend-just)
+;;; bash-backend-just.el ends here

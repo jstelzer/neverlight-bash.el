@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 EMACS="${EMACS:-emacs}"
 SHELLCHECK="${SHELLCHECK:-shellcheck}"
-sources=(bash.el bash-backend-bash.el bash-backend-brainfuck.el ob-bash-el.el)
+sources=(bash.el bash-backend-bash.el bash-backend-brainfuck.el bash-backend-just.el ob-bash-el.el)
 
 step() {
   local what="$1"
@@ -38,7 +38,7 @@ run-tests() {
 
 examples() {
   step 'compiling examples'
-  emacs-batch -l bash -f bash-batch-compile examples/*.bel
+  emacs-batch -l bash -f bash-batch-compile examples/*.bel examples/*.jel
 }
 
 lint() {

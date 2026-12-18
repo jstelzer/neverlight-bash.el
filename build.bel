@@ -14,7 +14,8 @@
 
 (setq EMACS ($ EMACS "emacs")
       SHELLCHECK ($ SHELLCHECK "shellcheck")
-      sources (list "bash.el" "bash-backend-bash.el" "bash-backend-brainfuck.el" "ob-bash-el.el"))
+      sources (list "bash.el" "bash-backend-bash.el" "bash-backend-brainfuck.el"
+                     "bash-backend-just.el" "ob-bash-el.el"))
 
 (defun step (what)
   (message "==> " ($ what)))
@@ -35,7 +36,7 @@
 
 (defun examples ()
   (step "compiling examples")
-  (emacs-batch -l bash -f bash-batch-compile (glob "examples/*.bel")))
+  (emacs-batch -l bash -f bash-batch-compile (glob "examples/*.bel") (glob "examples/*.jel")))
 
 (defun lint ()
   (step "shellchecking emitted code")

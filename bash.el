@@ -126,6 +126,9 @@ BODY returns a list of word parts."
 (defvar bash--in-function nil
   "Non-nil while compiling the body of a `defun'.")
 
+(defvar bash--in-recipe nil
+  "Non-nil while compiling the body of a `recipe'.")
+
 ;;;; Names
 
 (defun bash--var-name (x)
@@ -291,9 +294,14 @@ BODY returns a list of word parts."
 ;;   (:redirect STMT REDIRS)           (:subshell BODY)  (:background STMT)
 ;;   (:try BODY VAR HANDLER LOCALP)    (:unwind BODY CLEANUP)
 ;;   (:raw STRING)                     (:comment STRING)
+;;   (:recipe NAME DOC PARAMS DEPS AFTER FLAGS BODY)   justfile only
 ;;
 ;; VALUE is a word or (:array WORDS); KIND is nil, local, export or readonly.
 ;; REDIRS are (:file OP WORD) or (:dup OP FD).
+;; PARAMS are (required NAME nil), (optional NAME DEFAULT-STRING) or
+;; (rest NAME nil).  DEPS and AFTER are (NAME ARGS), each arg (:lit
+;; STRING) or (:param NAME).  FLAGS is a plist: :quiet, and :strategy
+;; nil, script or linewise.
 
 (defun bash--seq (stmts)
   "Combine STMTS into one statement, flattening nested sequences."
@@ -638,6 +646,89 @@ Lisp loops bind their variable; Bash loops clobber a global."
 (bash--defspecial unwind-protect (bodyform &rest cleanup)
   (list :unwind (bash--stmt bodyform) (bash--body cleanup)))
 
+;;;;; Recipes (justfile backend)
+
+(defun bash--recipe-name (x)
+  "Return the just recipe name for X (dashes are kept)."
+  (let ((s (if (and (symbolp x) x (not (keywordp x))) (symbol-name x)
+             (bash--error "Not a recipe name: %S" x))))
+    (unless (string-match-p "\\`[A-Za-z_][A-Za-z0-9_-]*\\'" s)
+      (bash--error "Not a valid recipe name: %S" s))
+    s))
+
+(defun bash--just-literal (x)
+  "Return X, a compile-time literal, as a string."
+  (cond ((stringp x) x)
+        ((numberp x) (number-to-string x))
+        ((and (symbolp x) x (not (keywordp x)) (not (eq x t))) (symbol-name x))
+        (t (bash--error "Parameter defaults and dependency arguments must be literals, not %S"
+                        x))))
+
+(defun bash--recipe-params (params)
+  "Compile a recipe lambda list PARAMS."
+  (unless (listp params) (bash--error "Recipe parameters must be a list: %S" params))
+  (let ((mode 'required) (out nil))
+    (dolist (p params)
+      (pcase p
+        ('&optional (setq mode 'optional))
+        ('&rest (setq mode 'rest))
+        (_
+         (when (assq 'rest out) (bash--error "Only one parameter may follow &rest"))
+         (push (pcase mode
+                 ('required (list 'required (bash--assignable-name p) nil))
+                 ('optional (list 'optional (bash--assignable-name (if (consp p) (car p) p))
+                                  (if (consp p) (bash--just-literal (cadr p)) "")))
+                 ('rest (list 'rest (bash--assignable-name p) nil)))
+               out))))
+    (nreverse out)))
+
+(defun bash--recipe-deps (deps params)
+  "Compile the dependency list DEPS of a recipe taking PARAMS."
+  (unless (listp deps) (bash--error "Dependencies must be a list: %S" deps))
+  (mapcar
+   (lambda (d)
+     (cond
+      ((symbolp d) (list (bash--recipe-name d) nil))
+      ((consp d)
+       (list (bash--recipe-name (car d))
+             (mapcar (lambda (a)
+                       (if (eq (car-safe a) '$)
+                           (let* ((n (bash--var-name (cadr a)))
+                                  (p (cl-find n params :key #'cadr :test #'equal)))
+                             (unless p
+                               (bash--error "`%s' is not a parameter of this recipe" n))
+                             (when (eq (car p) 'rest)
+                               (bash--error "&rest parameter `%s' cannot be passed to a dependency" n))
+                             (list :param n))
+                         (list :lit (bash--just-literal a))))
+                     (cdr d))))
+      (t (bash--error "Not a dependency: %S" d))))
+   deps))
+
+(bash--defspecial recipe (name params &rest body)
+  (when (or bash--in-function bash--in-recipe)
+    (bash--error "`recipe' belongs at the top level"))
+  (let* ((rname (bash--recipe-name name))
+         (doc (and (stringp (car body)) (pop body)))
+         (cparams (bash--recipe-params params))
+         (opts nil))
+    (while (keywordp (car body))
+      (let ((k (pop body)))
+        (unless (memq k '(:depends :then :quiet :script :linewise))
+          (bash--error "Unknown recipe option %s; known are :depends :then :quiet :script :linewise"
+                       k))
+        (unless body (bash--error "Recipe option %s wants a value" k))
+        (setq opts (plist-put opts k (pop body)))))
+    (when (and (plist-get opts :script) (plist-get opts :linewise))
+      (bash--error "A recipe cannot be both :script and :linewise"))
+    (list :recipe rname doc cparams
+          (bash--recipe-deps (plist-get opts :depends) cparams)
+          (bash--recipe-deps (plist-get opts :then) cparams)
+          (list :quiet (and (plist-get opts :quiet) t)
+                :strategy (cond ((plist-get opts :script) 'script)
+                                ((plist-get opts :linewise) 'linewise)))
+          (let ((bash--in-recipe t)) (bash--body body)))))
+
 ;;;; Standard macros
 
 (bash-defmacro strict ()
@@ -703,16 +794,23 @@ Wrapping a script in main also means Bash parses all of it before running any."
   "Alist of (NAME . PLIST) for registered backends.")
 
 (defvar bash--backend-features
-  '((bash . bash-backend-bash) (brainfuck . bash-backend-brainfuck))
+  '((bash . bash-backend-bash) (brainfuck . bash-backend-brainfuck) (just . bash-backend-just))
   "Alist mapping backend names to the features that define them.")
+
+(defvar bash--extension-backends '(("jel" . just))
+  "Alist mapping source file extensions to the backend they imply.")
 
 (defun bash-define-backend (name &rest props)
   "Register backend NAME.
 PROPS is a plist with:
-  :emit      function (AST) -> string, the compiled body
-  :program   function (AST SOURCE) -> string, a complete program
-  :extension output file extension, e.g. \".sh\"
-  :run       function (PROGRAM) -> output string"
+  :emit       function (AST) -> string, the compiled body
+  :program    function (AST SOURCE) -> string, a complete program
+  :extension  output file extension, e.g. \".sh\"
+  :output     optional function (SOURCE-FILE) -> output file, instead
+              of swapping in :extension
+  :file-mode  optional mode for written output, default #o755
+  :major-mode optional function to call in a buffer showing output
+  :run        function (PROGRAM) -> output string"
   (setf (alist-get name bash--backends) props)
   name)
 
@@ -737,6 +835,7 @@ PROPS is a plist with:
   "Compile the list FORMS to a core AST."
   (let ((bash--local-macros (make-hash-table :test #'eq))
         (bash--in-function nil)
+        (bash--in-recipe nil)
         (bash--form-stack nil))
     (bash--body forms)))
 
@@ -775,19 +874,32 @@ SOURCE names the source file in the generated header."
   (when (string-match "\\`.*bash-backend: *\\([a-z0-9-]+\\)" string)
     (intern (match-string 1 string))))
 
+(defun bash-source-backend (text &optional file)
+  "Return the backend for source TEXT read from FILE.
+That is the `bash-backend:' cookie, else the backend FILE's extension
+implies (\".jel\" means just), else `bash-default-backend'."
+  (or (bash-file-backend text)
+      (and file (cdr (assoc (file-name-extension file) bash--extension-backends)))
+      bash-default-backend))
+
+(defun bash-output-file (file backend)
+  "Return the file that compiling source FILE with BACKEND writes."
+  (let* ((props (bash-get-backend backend))
+         (fn (plist-get props :output)))
+    (if fn
+        (funcall fn file)
+      (concat (file-name-sans-extension file) (plist-get props :extension)))))
+
 (defun bash-compile-file (file &optional output backend)
   "Compile the bash.el source FILE.
-Write the result to OUTPUT, which defaults to FILE with the backend's
-extension, and return OUTPUT.  BACKEND defaults to the file's
-`bash-backend:' cookie, then `bash-default-backend'."
+Write the result to OUTPUT, which defaults to `bash-output-file', and
+return OUTPUT.  BACKEND defaults to `bash-source-backend'."
   (interactive "fCompile bash.el file: ")
   (let* ((text (with-temp-buffer
                  (insert-file-contents file)
                  (buffer-string)))
-         (backend (or backend (bash-file-backend text) bash-default-backend))
-         (output (or output
-                     (concat (file-name-sans-extension file)
-                             (plist-get (bash-get-backend backend) :extension))))
+         (backend (or backend (bash-source-backend text file)))
+         (output (or output (bash-output-file file backend)))
          (program (bash-compile-program (bash-read-forms text)
                                         :backend backend
                                         :source (file-name-nondirectory file)))
@@ -795,7 +907,7 @@ extension, and return OUTPUT.  BACKEND defaults to the file's
     ;; Write then rename, so a script may safely regenerate itself while running.
     (let ((coding-system-for-write 'utf-8-unix))
       (write-region program nil tmp nil 'silent))
-    (set-file-modes tmp #o755)
+    (set-file-modes tmp (or (plist-get (bash-get-backend backend) :file-mode) #o755))
     (rename-file tmp output t)
     (when (called-interactively-p 'interactive)
       (message "Wrote %s" output))
@@ -839,8 +951,8 @@ Usage: emacs --batch -l bash -f bash-batch-compile [--backend NAME] FILE..."
   (or bash-backend
       (save-excursion
         (goto-char (point-min))
-        (bash-file-backend (buffer-substring-no-properties (point) (line-end-position))))
-      bash-default-backend))
+        (bash-source-backend (buffer-substring-no-properties (point) (line-end-position))
+                             buffer-file-name))))
 
 (defun bash-compile-buffer ()
   "Compile the current buffer and show the result."
@@ -854,7 +966,7 @@ Usage: emacs --batch -l bash -f bash-batch-compile [--backend NAME] FILE..."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert program)
-        (if (eq backend 'bash) (sh-mode) (fundamental-mode))
+        (funcall (or (plist-get (bash-get-backend backend) :major-mode) #'fundamental-mode))
         (view-mode 1))
       (display-buffer (current-buffer)))))
 
@@ -885,6 +997,8 @@ Usage: emacs --batch -l bash -f bash-batch-compile [--backend NAME] FILE..."
 
 ;;;###autoload
 (add-to-list 'auto-mode-alist '("\\.bel\\'" . bash-source-mode))
+;;;###autoload
+(add-to-list 'auto-mode-alist '("\\.jel\\'" . bash-source-mode))
 
 (provide 'bash)
 ;;; bash.el ends here
