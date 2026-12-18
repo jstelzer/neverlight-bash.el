@@ -1,0 +1,30 @@
+;;; justfile.jel --- Justfile Lisp: compiles to ./justfile  -*- mode: bash-source -*-
+
+;; The rails a Rust workspace runs before every merge.
+
+(recipe all ()
+  "Everything CI runs."
+  :depends (check audit))
+
+(recipe check ()
+  "Format, lint, test."
+  (cargo fmt :check)
+  (cargo clippy :workspace :all-targets -- -D warnings)
+  (cargo test :workspace))
+
+(recipe audit ()
+  "Known vulnerabilities and licences."
+  (require-commands cargo-deny)
+  (cargo deny check))
+
+(recipe test-crate (crate &rest filters)
+  "Test one crate, optionally only tests matching FILTERS."
+  (cargo test :package ($ crate) -- (@ filters)))
+
+(recipe release (version)
+  "Tag VERSION, after making sure the tree is clean and the rails pass."
+  :depends (all)
+  (unless (silently (git diff :quiet))
+    (error "working tree is dirty"))
+  (git tag :annotate (concat "v" ($ version)) :message (concat "Release " ($ version)))
+  (message "tagged v" ($ version) "; push with: git push --tags"))

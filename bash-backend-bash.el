@@ -398,6 +398,8 @@ by Bash even when quoted; assign it to a variable and use that as the default"
     (`(:raw ,text) (split-string text "\n"))
     (`(:comment ,text)
      (mapcar (lambda (l) (string-trim-right (concat "# " l))) (split-string text "\n")))
+    (`(:recipe . ,_)
+     (bash-unsupported 'bash node "Recipes belong in a justfile: use a .jel file, or the just backend"))
     (_ (error "bash backend: unknown node %S" node))))
 
 ;;;; Programs
@@ -445,6 +447,7 @@ by Bash even when quoted; assign it to a variable and use that as the default"
   :emit #'bash-backend-bash-emit
   :program #'bash-backend-bash-program
   :extension ".sh"
+  :major-mode #'sh-mode
   :run #'bash-backend-bash-run)
 
 (provide 'bash-backend-bash)

@@ -16,6 +16,7 @@
 (require 'bash)
 (require 'bash-backend-bash)
 (require 'bash-backend-brainfuck)
+(require 'bash-backend-just)
 
 (defconst bash-test--root
   (file-name-directory (directory-file-name
@@ -314,19 +315,176 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
     (should-error (bash-compile (list form) :backend 'brainfuck)
                   :type 'bash-compile-error)))
 
+;;;; Justfiles
+
+(defun bash-test--j (&rest forms)
+  "Compile FORMS to a justfile body, without the trailing newline."
+  (string-trim-right (bash-compile forms :backend 'just) "\n"))
+
+(defvar bash-test--just-p
+  (ignore-errors (eql 0 (call-process bash-just-program nil nil nil "--version")))
+  "Non-nil if just is available.")
+
+(defun bash-test--just (forms &rest args)
+  "Write FORMS as a justfile and run just with ARGS; return (STATUS . OUTPUT).
+OUTPUT is stdout only: just echoes linewise recipe lines to stderr."
+  (let ((file (make-temp-file "bash-test" nil ".just"
+                              (bash-compile-program forms :backend 'just))))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((status (apply #'call-process bash-just-program nil (list t nil) nil
+                               "--justfile" file "--working-directory" temporary-file-directory
+                               args)))
+            (cons status (buffer-string))))
+      (delete-file file))))
+
+(defun bash-test--just-scripts-clean (forms)
+  "Assert every recipe body in FORMS passes ShellCheck."
+  (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms)))
+    (bash-test--shellcheck-clean (cdr s))))
+
+(ert-deftest bash-test-just-linewise ()
+  (should (equal (bash-test--j '(recipe check ()
+                                  "Format, lint, test."
+                                  (cargo fmt :check)
+                                  (cargo clippy -- -D warnings)
+                                  (pipe (cargo test :workspace) (tee "out.log")))
+                               '(recipe all () :depends (check check-security check-queries)))
+                 "# Format, lint, test.
+check:
+    cargo fmt --check
+    cargo clippy -- -D warnings
+    cargo test --workspace | tee out.log
+
+all: check check-security check-queries"))
+  ;; The idiom that bites: a string is one word.
+  (should (equal (bash-test--j '(recipe x () (cargo "fmt --check")))
+                 "x:\n    cargo 'fmt --check'")))
+
+(ert-deftest bash-test-just-header ()
+  (should (equal (bash-test--j '(recipe build (target &optional (mode "debug") (tag "it's\n"))
+                                  :quiet t
+                                  :depends (fetch (prep ($ target) 3))
+                                  :then (notify)
+                                  (make ($ target))))
+                 "@build $target $mode='debug' $tag=\"it's\\n\": fetch (prep target '3') && notify
+    make \"$target\"")))
+
+(ert-deftest bash-test-just-strategy ()
+  ;; Control flow and state make a script.
+  (should (equal (bash-test--j '(recipe r () (setq x 1) (echo ($ x))))
+                 "r:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    x=1
+    echo \"$x\""))
+  ;; &rest makes a script with positional arguments, bound as an array.
+  (should (equal (bash-test--j '(recipe r (a &rest more) (echo (@ more))))
+                 "[positional-arguments]
+r $a *more:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    more=(\"${@:2}\")
+    echo \"${more[@]}\""))
+  ;; Forcing.
+  (should (string-match-p "#!/usr/bin/env bash" (bash-test--j '(recipe r () :script t (true)))))
+  (should-error (bash-test--j '(recipe r () :linewise t (if (true) (false))))
+                :type 'bash-compile-error)
+  (should-error (bash-test--j '(recipe r (&rest xs) :linewise t (true)))
+                :type 'bash-compile-error)
+  ;; just would read a leading - as its ignore-errors prefix.
+  (should (string-match-p "#!" (bash-test--j '(recipe r () (raw "-oops")))))
+  ;; {{ is escaped everywhere in a body.
+  (should (equal (bash-test--j '(recipe r () (echo "{{x}}")))
+                 "r:\n    echo '{{{{x}}'")))
+
+(ert-deftest bash-test-just-errors ()
+  (dolist (forms '(((echo "not in a recipe"))
+                   ((recipe r () (recipe inner ())))
+                   ((recipe r () :frobnicate t))
+                   ((recipe r () :depends))
+                   ((recipe r () :script t :linewise t))
+                   ((recipe r (a) :depends ((d ($ b)))))
+                   ((recipe r (&rest a) :depends ((d ($ a)))))
+                   ((recipe r (&optional (a ($ x)))))
+                   ((recipe "r" ()))
+                   ((recipe r (&rest a b)))))
+    (should-error (bash-compile forms :backend 'just) :type 'bash-compile-error))
+  ;; Recipes mean nothing to the other backends.
+  (should-error (bash-compile '((recipe r ())) :backend 'bash) :type 'bash-compile-error)
+  (should-error (bash-compile '((recipe r ())) :backend 'brainfuck) :type 'bash-compile-error)
+  (should-error (bash-compile '((defun f () (recipe r ())))) :type 'bash-compile-error))
+
+(ert-deftest bash-test-just-macros ()
+  "A top-level macro can expand into several recipes."
+  (should (equal (bash-test--j '(defmacro rails (&rest names)
+                                  `(progn ,@(mapcar (lambda (n) `(recipe ,n () (echo ,n))) names)))
+                               '(rails a b))
+                 "a:\n    echo a\n\nb:\n    echo b")))
+
+(ert-deftest bash-test-just-files ()
+  (should (eq (bash-source-backend "" "x/justfile.jel") 'just))
+  (should (eq (bash-source-backend ";; -*- bash-backend: brainfuck -*-" "x.jel") 'brainfuck))
+  (should (eq (bash-source-backend "" "x.bel") 'bash))
+  (should (equal (bash-output-file "/a/justfile.jel" 'just) "/a/justfile"))
+  (should (equal (bash-output-file "/a/.justfile.jel" 'just) "/a/.justfile"))
+  (should (equal (bash-output-file "/a/ci.jel" 'just) "/a/ci.just"))
+  (should (equal (bash-output-file "/a/b.bel" 'bash) "/a/b.sh"))
+  (let* ((dir (make-temp-file "bash-test" t))
+         (src (expand-file-name "justfile.jel" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file src (insert "(recipe r () (echo hi))\n"))
+          (should (equal (bash-compile-file src) (expand-file-name "justfile" dir)))
+          (should (eql (file-modes (expand-file-name "justfile" dir)) #o644)))
+      (delete-directory dir t))))
+
+(ert-deftest bash-test-just-runs ()
+  "Compiled justfiles parse and behave under the real just."
+  (skip-unless bash-test--just-p)
+  (let ((forms '((recipe greet (who &optional (greeting "Hello"))
+                   :quiet t
+                   (echo (concat ($ greeting) ", " ($ who) "!")))
+                 (recipe each (first &rest more)
+                   (echo ($ first))
+                   (for (m (@ more)) (printf "<%s>\\n" ($ m))))
+                 (recipe pf () (pipe (false) (true)) (echo unreachable))
+                 (recipe trap () (condition-case rc (false) (error (echo "caught" ($ rc)))))
+                 (recipe all () :depends ((greet "x y")) :then ((each "1" "a b"))
+                   (echo middle)))))
+    (bash-test--just-scripts-clean forms)
+    (should (equal (bash-test--just forms "greet" "a 'b' $(c) {{d}}")
+                   '(0 . "Hello, a 'b' $(c) {{d}}!\n")))
+    (should (equal (bash-test--just forms "greet" "a" "Hi")
+                   '(0 . "Hi, a!\n")))
+    (should (equal (bash-test--just forms "each" "1" "two words" "*")
+                   '(0 . "1\n<two words>\n<*>\n")))
+    (should (equal (bash-test--just forms "each" "1")
+                   '(0 . "1\n")))
+    (should (equal (car (bash-test--just forms "pf")) 1))
+    (should (equal (bash-test--just forms "trap") '(0 . "caught 1\n")))
+    (should (equal (bash-test--just forms "all")
+                   '(0 . "Hello, x y!\nmiddle\n1\n<a b>\n")))))
+
+(ert-deftest bash-test-just-examples-parse ()
+  "Every committed example justfile is one just accepts."
+  (skip-unless bash-test--just-p)
+  (dolist (src (directory-files (expand-file-name "examples" bash-test--root) t "\\.jel\\'"))
+    (should (eql 0 (call-process bash-just-program nil nil nil "--justfile"
+                                 (bash-output-file src 'just) "--summary")))))
+
 ;;;; Whole programs
 
 (defun bash-test--examples ()
   "Example sources."
-  (directory-files (expand-file-name "examples" bash-test--root) t "\\.bel\\'"))
+  (directory-files (expand-file-name "examples" bash-test--root) t "\\.[bj]el\\'"))
 
 (ert-deftest bash-test-examples-are-up-to-date ()
   "The committed outputs in examples/ match what the compiler emits now."
   (dolist (src (cons (expand-file-name "build.bel" bash-test--root) (bash-test--examples)))
     (let* ((text (with-temp-buffer (insert-file-contents src) (buffer-string)))
-           (backend (or (bash-file-backend text) 'bash))
-           (out (concat (file-name-sans-extension src)
-                        (plist-get (bash-get-backend backend) :extension))))
+           (backend (bash-source-backend text src))
+           (out (bash-output-file src backend)))
       (should (file-exists-p out))
       (should (equal (with-temp-buffer (insert-file-contents out) (buffer-string))
                      (bash-compile-program (bash-read-forms text)
@@ -338,8 +496,9 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
   (skip-unless bash-test--shellcheck-p)
   (dolist (src (cons (expand-file-name "build.bel" bash-test--root) (bash-test--examples)))
     (let ((text (with-temp-buffer (insert-file-contents src) (buffer-string))))
-      (unless (bash-file-backend text)
-        (bash-test--shellcheck-clean (bash-compile-program (bash-read-forms text))))))
+      (pcase (bash-source-backend text src)
+        ('bash (bash-test--shellcheck-clean (bash-compile-program (bash-read-forms text))))
+        ('just (bash-test--just-scripts-clean (bash-read-forms text))))))
   (bash-test--shellcheck-clean
    (bash-compile-program
     '((strict)
