@@ -3,7 +3,19 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Everything CI runs.
-all: check audit
+all: check-justfile check audit
+
+# Fail if this justfile is not what justfile.jel compiles to.
+check-justfile:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -z "${BASH_EL:-}" ]]; then
+      bash_el_load=(--eval '(package-initialize)')
+    else
+      bash_el_load=(-L "$BASH_EL")
+    fi
+
+    "${EMACS:-emacs}" -Q --batch "${bash_el_load[@]}" -l bash -f bash-batch-compile --check justfile.jel
 
 # Format, lint, test.
 check:

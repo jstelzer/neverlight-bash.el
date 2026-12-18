@@ -44,6 +44,11 @@
       (($ SHELLCHECK) build.sh (glob "examples/*.sh"))
     (message "shellcheck not found; skipping")))
 
+(defun check ()
+  (step "checking that generated files match their sources")
+  (emacs-batch -l bash -f bash-batch-compile --check
+               build.bel (glob "examples/*.bel") (glob "examples/*.jel")))
+
 (defun bootstrap ()
   (step "regenerating build.sh from build.bel, insufferably")
   (emacs-batch -l bash -f bash-batch-compile build.bel))
@@ -55,6 +60,7 @@
    ("test" (run-tests))
    ("examples" (examples))
    ("lint" (lint))
+   ("check" (check))
    ("bootstrap" (bootstrap))
-   (t (message "usage: " (arg 0) " [all|compile|test|examples|lint|bootstrap]")
+   (t (message "usage: " (arg 0) " [all|compile|test|examples|lint|check|bootstrap]")
       (exit 2))))

@@ -50,6 +50,11 @@ lint() {
   fi
 }
 
+check() {
+  step 'checking that generated files match their sources'
+  emacs-batch -l bash -f bash-batch-compile --check build.bel examples/*.bel examples/*.jel
+}
+
 bootstrap() {
   step 'regenerating build.sh from build.bel, insufferably'
   emacs-batch -l bash -f bash-batch-compile build.bel
@@ -75,11 +80,14 @@ main() {
     lint)
       lint
       ;;
+    check)
+      check
+      ;;
     bootstrap)
       bootstrap
       ;;
     *)
-      printf '%s\n' "usage: $0 [all|compile|test|examples|lint|bootstrap]" >&2
+      printf '%s\n' "usage: $0 [all|compile|test|examples|lint|check|bootstrap]" >&2
       exit 2
       ;;
   esac

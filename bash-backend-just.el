@@ -188,6 +188,24 @@ and exported parameters are declared so ShellCheck knows they are set."
                      "\n"))))
    (seq-filter (lambda (s) (eq (car s) :recipe)) (bash-backend-just--statements ast))))
 
+;;;; The check rail
+
+(bash-defmacro check-justfile (&key (name 'check-justfile) source)
+  "A recipe NAME that fails if the justfile is not what SOURCE compiles to.
+SOURCE defaults to the file being compiled.  This is the one recipe
+that needs Emacs and bash.el: run it in CI, not on deploy hosts.  It
+uses $EMACS (default emacs) and loads bash.el from $BASH_EL, a
+directory, or else from Emacs's installed packages."
+  (let ((source (or source bash-current-source
+                    (bash--error "(check-justfile) needs :source outside a file"))))
+    `(recipe ,name ()
+       ,(format "Fail if this justfile is not what %s compiles to." source)
+       (if (string-empty-p ($ BASH_EL ""))
+           (setq bash_el_load (list :eval "(package-initialize)"))
+         (setq bash_el_load (list -L ($ BASH_EL))))
+       (($ EMACS "emacs") -Q --batch (@ bash_el_load) -l bash
+        -f bash-batch-compile --check ,source))))
+
 ;;;; Programs
 
 (defun bash-backend-just--recipe (node)

@@ -4,7 +4,11 @@
 
 (recipe all ()
   "Everything CI runs."
-  :depends (check audit))
+  :depends (check-justfile check audit))
+
+;; Fails when someone edits justfile instead of justfile.jel, or forgets
+;; to recompile.  Needs Emacs; nothing else here does.
+(check-justfile)
 
 (recipe check ()
   "Format, lint, test."
