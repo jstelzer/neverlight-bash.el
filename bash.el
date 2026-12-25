@@ -975,27 +975,33 @@ OUTPUT as it is to OUTPUT as it should be."
 With --check, write nothing: instead fail, showing a diff, if any
 output is not exactly what its source compiles to.
 Usage:
-  emacs --batch -l bash -f bash-batch-compile [--check] [--backend NAME] FILE..."
-  (let ((backend nil) (check nil) (status 0))
+  emacs --batch -l bash -f bash-batch-compile [--check] [--backend NAME] FILE...
+Options apply to every file, wherever they appear."
+  (let ((backend nil) (check nil) (files nil) (status 0))
+    ;; Read every argument before touching any file, so that a trailing
+    ;; --check cannot arrive after the output has been overwritten.
     (while command-line-args-left
       (let ((arg (pop command-line-args-left)))
         (cond
-         ((equal arg "--backend") (setq backend (intern (pop command-line-args-left))))
+         ((equal arg "--backend")
+          (setq backend (intern (or (pop command-line-args-left)
+                                    (error "--backend wants a name")))))
          ((equal arg "--check") (setq check t))
-         (t
-          (condition-case err
-              (if (not check)
-                  (princ (format "%s -> %s\n" arg (bash-compile-file arg nil backend)))
-                (let ((drift (bash-check-file arg nil backend)))
-                  (if (not drift)
-                      (princ (format "%s: output up to date\n" arg))
-                    (setq status 1)
-                    (princ (format "%s: output is STALE; recompile it\n%s" arg drift)
-                           #'external-debugging-output))))
-            ((bash-compile-error file-error)
-             (setq status 1)
-             (princ (format "%s: %s\n" arg (error-message-string err))
-                    #'external-debugging-output)))))))
+         (t (push arg files)))))
+    (dolist (file (nreverse files))
+      (condition-case err
+          (if (not check)
+              (princ (format "%s -> %s\n" file (bash-compile-file file nil backend)))
+            (let ((drift (bash-check-file file nil backend)))
+              (if (not drift)
+                  (princ (format "%s: output up to date\n" file))
+                (setq status 1)
+                (princ (format "%s: output is STALE; recompile it\n%s" file drift)
+                       #'external-debugging-output))))
+        ((bash-compile-error file-error)
+         (setq status 1)
+         (princ (format "%s: %s\n" file (error-message-string err))
+                #'external-debugging-output))))
     (kill-emacs status)))
 
 ;;;; ShellCheck

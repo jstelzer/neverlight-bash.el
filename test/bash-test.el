@@ -549,6 +549,17 @@ r $a *more:
         (should (eql 1 (car (bash-test--emacs "-f" "bash-batch-compile" src))))
         (should-not (file-exists-p out))))))
 
+(ert-deftest bash-test-check-flag-after-file ()
+  "--check writes nothing even when it follows the file."
+  (bash-test--with-dir dir
+    (let ((src (expand-file-name "test.bel" dir))
+          (out (expand-file-name "test.sh" dir)))
+      (with-temp-file src (insert "(echo hi)\n"))
+      (with-temp-file out (insert "stale\n"))
+      (should (eql 1 (car (bash-test--emacs "-f" "bash-batch-compile" src "--check"))))
+      (should (equal "stale\n" (with-temp-buffer (insert-file-contents out)
+                                                 (buffer-string)))))))
+
 (ert-deftest bash-test-deterministic ()
   "Compiling is byte-stable: the check rail depends on it."
   (dolist (src (cons (expand-file-name "build.bel" bash-test--root) (bash-test--examples)))
