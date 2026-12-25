@@ -490,6 +490,16 @@ r $a *more:
     (should (eql 0 (call-process bash-just-program nil nil nil "--justfile"
                                  (bash-output-file src 'just) "--summary")))))
 
+(ert-deftest bash-test-read-forms ()
+  (should (equal (bash-read-forms "#!x\n(a) ; one\n\n b;two") '((a) b)))
+  (should (equal (bash-read-forms "(a)\n  ;; trailing (comment") '((a))))
+  (should (equal (bash-read-forms " ; only a comment\n") nil))
+  ;; An unfinished form is an error, not the end of the program.
+  (dolist (s '("(a)\n(b (c)\n" "(a)\n\"b" "(a)\n'" "(a)\n(b ; c)\n"))
+    (let ((err (should-error (bash-read-forms s) :type 'bash-compile-error)))
+      (should (string-match-p "line 2" (error-message-string err)))))
+  (should-error (bash-read-forms "(a))") :type 'bash-compile-error))
+
 ;;;; Checking generated files
 
 (defmacro bash-test--with-dir (var &rest body)
@@ -526,6 +536,18 @@ r $a *more:
       ;; A broken source fails the check too.
       (with-temp-file src (insert "(recipe r () (if))\n"))
       (should (eql (car (bash-test--emacs "-f" "bash-batch-compile" "--check" src)) 1)))))
+
+(ert-deftest bash-test-check-unfinished-source ()
+  "Truncated source fails to compile, and leaves the old output alone."
+  (bash-test--with-dir dir
+    (let ((src (expand-file-name "justfile.jel" dir)))
+      (with-temp-file src (insert "(recipe valid () (true))\n"))
+      (let ((out (bash-compile-file src)))
+        (write-region "(recipe incomplete () (echo hi)\n" nil src t 'silent)
+        (should (eql 1 (car (bash-test--emacs "-f" "bash-batch-compile" "--check" src))))
+        (delete-file out)
+        (should (eql 1 (car (bash-test--emacs "-f" "bash-batch-compile" src))))
+        (should-not (file-exists-p out))))))
 
 (ert-deftest bash-test-deterministic ()
   "Compiling is byte-stable: the check rail depends on it."

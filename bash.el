@@ -864,15 +864,29 @@ SOURCE names the source file in the generated header."
 
 ;;;; Files
 
+(defun bash--skip-blanks ()
+  "Move point past whitespace and comments, as the Lisp reader would."
+  (while (progn (skip-chars-forward "\0- \u00a0")
+                (looking-at-p ";\\|#!"))
+    (forward-line 1)))
+
 (defun bash-read-forms (string)
-  "Read all forms in STRING."
+  "Read all forms in STRING.
+A form that is unfinished or malformed is a `bash-compile-error': reading
+only what comes before it would silently drop source."
   (with-temp-buffer
     (insert string)
     (goto-char (point-min))
     (let (forms)
-      (condition-case nil
-          (while t (push (read (current-buffer)) forms))
-        (end-of-file nil))
+      (while (progn (bash--skip-blanks) (not (eobp)))
+        (let ((line (line-number-at-pos)))
+          (condition-case err
+              (push (read (current-buffer)) forms)
+            (end-of-file
+             (bash--error "Unfinished form starting on line %d" line))
+            (invalid-read-syntax
+             (bash--error "Unreadable form starting on line %d: %s"
+                          line (error-message-string err))))))
       (nreverse forms))))
 
 (defun bash-file-backend (string)
