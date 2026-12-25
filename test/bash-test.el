@@ -592,6 +592,17 @@ r $a *more:
   (should (string-match-p "--check y\\.jel$" (bash-test--j '(check-justfile :source "y.jel"))))
   (should-error (bash-test--j '(check-justfile)) :type 'bash-compile-error))
 
+(ert-deftest bash-test-run-buffer-source ()
+  "Running a buffer tells macros its file name, as compiling it does."
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "justfile.jel"))
+    (insert "(recipe r () (true))\n(check-justfile)\n")
+    (let (program)
+      (cl-letf (((symbol-function 'bash-run) (lambda (p _backend) (setq program p) "")))
+        (save-window-excursion (bash-run-buffer)))
+      (should (string-search "--check justfile.jel" program)))
+    (set-buffer-modified-p nil)))
+
 (ert-deftest bash-test-check-justfile-runs ()
   "The generated rail passes on a fresh justfile and fails after a hand edit."
   (skip-unless bash-test--just-p)

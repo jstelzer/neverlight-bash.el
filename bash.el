@@ -1054,7 +1054,9 @@ Options apply to every file, wherever they appear."
   (let* ((backend (bash--buffer-backend))
          (output (bash-run (bash-compile-program
                             (bash-read-forms (buffer-substring-no-properties (point-min) (point-max)))
-                            :backend backend)
+                            :backend backend
+                            :source (and buffer-file-name
+                                         (file-name-nondirectory buffer-file-name)))
                            backend)))
     (with-current-buffer (get-buffer-create "*bash.el run*")
       (let ((inhibit-read-only t))
