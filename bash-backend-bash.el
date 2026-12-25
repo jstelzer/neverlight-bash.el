@@ -191,9 +191,20 @@ by Bash even when quoted; assign it to a variable and use that as the default"
   "Indent LINES by two spaces."
   (mapcar (lambda (l) (if (string-empty-p l) l (concat "  " l))) lines))
 
+(defun bash-backend-bash--no-command-p (stmt)
+  "Non-nil if STMT renders to nothing Bash counts as a command."
+  (pcase (car stmt)
+    (:comment t)
+    (:seq (cl-every #'bash-backend-bash--no-command-p (cdr stmt)))))
+
+(defun bash-backend-bash--commands (stmt)
+  "Render STMT where Bash's grammar demands at least one command."
+  (append (bash-backend-bash--stmt stmt)
+          (and (bash-backend-bash--no-command-p stmt) '(":"))))
+
 (defun bash-backend-bash--block (stmt)
   "Render STMT as an indented, never-empty block."
-  (bash-backend-bash--indent (or (bash-backend-bash--stmt stmt) '(":"))))
+  (bash-backend-bash--indent (bash-backend-bash--commands stmt)))
 
 (defun bash-backend-bash--join (sep line-lists)
   "Join LINE-LISTS, connecting the last line of each to the next with SEP."
@@ -210,23 +221,52 @@ by Bash even when quoted; assign it to a variable and use that as the default"
       (append '("{") (bash-backend-bash--indent lines) '("}"))
     (list (concat "{ " (car lines) "; }"))))
 
-(defun bash-backend-bash--operand (stmt group-kinds)
-  "Render STMT, grouping it if its kind is in GROUP-KINDS or it is a sequence."
-  (let ((lines (or (bash-backend-bash--stmt stmt) '(":"))))
-    (if (or (memq (car stmt) group-kinds)
-            (and (eq (car stmt) :seq) (cdr lines)))
-        (bash-backend-bash--group lines)
-      lines)))
+(defvar bash-backend-bash--guarded nil
+  "Non-nil while rendering code that Bash runs with errexit ignored.
+That is a condition, the operand of `not', and every operand of `and' or
+`or' but the last.  Everything nested in one is affected, and not even
+`set -e' in a subshell turns errexit back on.")
+
+(defun bash-backend-bash--operand (stmt group-kinds &optional guarded)
+  "Render STMT as an operand of a pipeline or logical operator.
+Group it if its kind is in GROUP-KINDS or it renders to several commands.
+GUARDED non-nil means Bash ignores errexit in this operand."
+  (let* ((bash-backend-bash--guarded (or guarded bash-backend-bash--guarded))
+         (lines (bash-backend-bash--commands stmt)))
+    (cond ((and (eq (car stmt) :assign) (cdr lines))
+           ;; A declaration split from its assignment: either can fail.
+           (bash-backend-bash--group (list (string-join lines " && "))))
+          ((or (memq (car stmt) group-kinds)
+               (and (memq (car stmt) '(:seq :try :comment)) (cdr lines)))
+           (bash-backend-bash--group lines))
+          (t lines))))
+
+(defun bash-backend-bash--operands (sep stmts group-kinds)
+  "Render STMTS joined by logical operator SEP, grouping GROUP-KINDS."
+  (bash-backend-bash--join
+   sep (cl-loop for (s . more) on stmts
+                collect (bash-backend-bash--operand s group-kinds (and more t)))))
+
+(defun bash-backend-bash--comment-line-p (line)
+  "Non-nil if LINE is a comment, so that nothing can follow on it."
+  (string-prefix-p "#" (string-trim-left line)))
 
 (defun bash-backend-bash--clause (prefix stmt suffix)
-  "Render condition STMT between PREFIX and SUFFIX."
-  (let* ((lines (or (bash-backend-bash--stmt stmt) '(":")))
+  "Render condition STMT between PREFIX and the keyword SUFFIX."
+  (let* ((lines (if (eq (car stmt) :assign)
+                    (bash-backend-bash--operand stmt nil t)
+                  (let ((bash-backend-bash--guarded t))
+                    (bash-backend-bash--commands stmt))))
          (l (cons (concat prefix (car lines)) (cdr lines))))
-    (append (butlast l) (list (concat (car (last l)) suffix)))))
+    (if (bash-backend-bash--comment-line-p (car (last lines)))
+        (append l (list suffix))
+      (append (butlast l) (list (concat (car (last l)) "; " suffix))))))
 
 (defun bash-backend-bash--inline (stmt)
   "Render STMT as a string for use inside $(...)."
-  (string-join (bash-backend-bash--stmt stmt) "\n"))
+  (let ((lines (bash-backend-bash--commands stmt)))
+    (concat (string-join lines "\n")
+            (if (bash-backend-bash--comment-line-p (car (last lines))) "\n" ""))))
 
 (defun bash-backend-bash--redirs (redirs)
   "Render the redirection list REDIRS, with a leading space."
@@ -264,13 +304,13 @@ by Bash even when quoted; assign it to a variable and use that as the default"
 
 (defun bash-backend-bash--if (c then else)
   "Render an if statement with condition C, THEN and ELSE."
-  (let ((lines (append (bash-backend-bash--clause "if " c "; then")
+  (let ((lines (append (bash-backend-bash--clause "if " c "then")
                        (bash-backend-bash--block then))))
     (while else
       (if (eq (car else) :if)
           (pcase-let ((`(:if ,c2 ,t2 ,e2) else))
             (setq lines (append lines
-                                (bash-backend-bash--clause "elif " c2 "; then")
+                                (bash-backend-bash--clause "elif " c2 "then")
                                 (bash-backend-bash--block t2))
                   else e2))
         (setq lines (append lines '("else") (bash-backend-bash--block else))
@@ -279,6 +319,11 @@ by Bash even when quoted; assign it to a variable and use that as the default"
 
 (defun bash-backend-bash--try (body var handler localp)
   "Render a condition-case: run BODY, on failure bind VAR and run HANDLER."
+  (when bash-backend-bash--guarded
+    (signal 'bash-compile-error
+            (list "condition-case and ignore-errors cannot be part of a condition: \
+Bash ignores errexit there, so the body would run on past its first failure. \
+Run it as a statement of its own and test a variable set by the handler")))
   (let* ((n (cl-incf bash-backend-bash--counter))
          (e (format "__try%d_errexit" n))
          (rc (format "__try%d_status" n)))
@@ -348,21 +393,17 @@ before CLEANUP is armed."
     (`(:pipe . ,stmts)
      (bash-backend-bash--join
       " | " (mapcar (lambda (s) (bash-backend-bash--operand s '(:and :or :not))) stmts)))
-    (`(:and . ,stmts)
-     (bash-backend-bash--join
-      " && " (mapcar (lambda (s) (bash-backend-bash--operand s '(:or))) stmts)))
-    (`(:or . ,stmts)
-     (bash-backend-bash--join
-      " || " (mapcar (lambda (s) (bash-backend-bash--operand s '(:and))) stmts)))
+    (`(:and . ,stmts) (bash-backend-bash--operands " && " stmts '(:or)))
+    (`(:or . ,stmts) (bash-backend-bash--operands " || " stmts '(:and)))
     (`(:not ,stmt)
-     (let ((lines (bash-backend-bash--operand stmt '(:and :or :not))))
+     (let ((lines (bash-backend-bash--operand stmt '(:and :or :not) t)))
        (cons (concat "! " (car lines)) (cdr lines))))
     (`(:if ,c ,then ,else) (bash-backend-bash--if c then else))
     (`(:while ,c ,body)
-     (append (bash-backend-bash--clause "while " c "; do")
+     (append (bash-backend-bash--clause "while " c "do")
              (bash-backend-bash--block body) '("done")))
     (`(:until ,c ,body)
-     (append (bash-backend-bash--clause "until " c "; do")
+     (append (bash-backend-bash--clause "until " c "do")
              (bash-backend-bash--block body) '("done")))
     (`(:for ,name ,words ,body)
      (append (list (format "for %s in %s; do" name (bash-backend-bash--words words)))
@@ -386,7 +427,8 @@ before CLEANUP is armed."
                (mapcar (lambda (l) (string-trim-right (concat "# " l)))
                        (split-string doc "\n")))
              (list (concat name "() {"))
-             (bash-backend-bash--block body)
+             ;; Defining a function runs nothing; its callers decide.
+             (let ((bash-backend-bash--guarded nil)) (bash-backend-bash--block body))
              '("}")))
     (`(:test ,items)
      (list (concat "[[ "
@@ -398,11 +440,11 @@ before CLEANUP is armed."
     (`(:redirect ,stmt ,redirs)
      (let ((lines (if (memq (car stmt) bash-backend-bash--compound)
                       (bash-backend-bash--stmt stmt)
-                    (bash-backend-bash--group (or (bash-backend-bash--stmt stmt) '(":"))))))
+                    (bash-backend-bash--group (bash-backend-bash--commands stmt)))))
        (append (butlast lines)
                (list (concat (car (last lines)) (bash-backend-bash--redirs redirs))))))
     (`(:subshell ,body)
-     (let ((lines (or (bash-backend-bash--stmt body) '(":"))))
+     (let ((lines (bash-backend-bash--commands body)))
        (if (cdr lines)
            (append '("(") (bash-backend-bash--indent lines) '(")"))
          (list (concat "( " (car lines) " )")))))

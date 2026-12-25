@@ -318,6 +318,66 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
             (should-not (string-match-p "ran\\|after" (cdr r)))))
       (delete-directory dir t))))
 
+(ert-deftest bash-test-compound-operands ()
+  "An operand that takes several commands is skipped, or piped, as a whole."
+  (should (equal (bash-test--out '((strict) (or (true) (ignore-errors (echo unexpected)))))
+                 ""))
+  (should (equal (bash-test--out '((strict)
+                                   (defun f ()
+                                     (or (true) (local x (sub (echo ran))))
+                                     (echo ($ x "skipped")))
+                                   (f)))
+                 "skipped\n"))
+  (should (equal (bash-test--out '((strict)
+                                   (pipe (condition-case nil (progn (echo body) (false))
+                                           (error (echo handler)))
+                                         (sed "s/^/> /"))))
+                 "> body\n> handler\n"))
+  ;; A selected handler still stops its body at the first failure.
+  (should (equal (bash-test--out '((strict)
+                                   (or (false)
+                                       (condition-case nil (progn (false) (echo never))
+                                         (error (echo handler))))))
+                 "handler\n"))
+  ;; A split declaration does not hide the command's failure.
+  (should (equal (bash-test--out '((strict)
+                                   (or (export X (sub (false))) (echo failed))
+                                   (if (export X (sub (false))) (echo yes) (echo no))))
+                 "failed\nno\n")))
+
+(ert-deftest bash-test-guarded-condition-case ()
+  "Bash ignores errexit in conditions, so condition-case cannot work there."
+  (dolist (form '((if (ignore-errors (a)) (b))
+                  (unless (ignore-errors (a)) (b))
+                  (while (ignore-errors (a)) (b))
+                  (until (progn (ignore-errors (a)) (b)) (c))
+                  (not (ignore-errors (a)))
+                  (or (ignore-errors (a)) (b))
+                  (and (a) (ignore-errors (b)) (c))
+                  (or (when (a) (ignore-errors (b))) (c))
+                  (if (string= (sub (ignore-errors (a))) "x") (b))))
+    (should-error (bash-compile (list form)) :type 'bash-compile-error))
+  ;; These are not guarded.
+  (dolist (form '((if (a) (ignore-errors (b)) (ignore-errors (c)))
+                  (while (a) (ignore-errors (b)))
+                  (and (a) (ignore-errors (b)))))
+    (should (bash-compile (list form)))))
+
+(ert-deftest bash-test-comments-are-not-commands ()
+  (should (equal (bash-test--out
+                  '((strict)
+                    (if (true) (comment "nothing to do") (echo failed))
+                    (defun f () (comment "stub"))
+                    (f)
+                    (setq v x)
+                    (case ($ v) (x (comment "nor here")))
+                    (or (comment "no") (echo failed))
+                    (subshell (comment "no"))
+                    (silently (comment "no"))
+                    (if (progn (true) (comment "trailing")) (echo yes))
+                    (printf "[%s]\\n" (sub (echo a) (comment "trailing")))))
+                 "yes\n[a]\n")))
+
 ;;;; Macros and compile-time evaluation
 
 (ert-deftest bash-test-macros ()

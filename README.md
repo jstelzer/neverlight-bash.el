@@ -271,7 +271,9 @@ place of the name, for every program compiled with that backend.
   don't survive. Assign before, or use the status.
 - **Bash's own `set -e` rule still applies.** A function called as a
   condition (`(if (f) …)`, `(and (f) …)`) runs with `errexit` off, and
-  nothing inside can turn it back on.
+  nothing inside can turn it back on. That goes for a `condition-case` in
+  the function, too: its body won't stop at a failure. Written directly in
+  a condition, `condition-case` and `ignore-errors` are compile errors.
 - **A literal `{` in a `${x:-default}` value gets brace-expanded by Bash
   even inside quotes.** bash.el refuses to compile it rather than emit the
   wrong thing. Put it in a variable and use that variable as the default.
