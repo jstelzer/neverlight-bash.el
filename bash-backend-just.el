@@ -29,6 +29,8 @@
 ;;   :script t and :linewise t force a strategy; :linewise t accepts
 ;;   that a cd, say, lasts for its own line only.
 ;;
+;; :quiet t keeps just from echoing the recipe, whichever it becomes.
+;;
 ;; Parameters are exported (just's $ sigil), so the body reads them as
 ;; ordinary variables, ($ target) -> "$target", and Bash does the
 ;; quoting.  {{...}} interpolation is never emitted: it pastes values in
@@ -257,7 +259,11 @@ directory, or else from Emacs's installed packages."
          (mapcar (lambda (l) (string-trim-right (concat "# " l))) (split-string doc "\n")))
        (when (and (eq (car body) 'script) (assq 'rest params))
          '("[positional-arguments]"))
-       (list (bash-backend-just--header name params deps after (plist-get flags :quiet)))
+       ;; just echoes linewise recipes unless they have an @, but echoes
+       ;; scripts only if they do.
+       (list (bash-backend-just--header name params deps after
+                                        (and (plist-get flags :quiet)
+                                             (eq (car body) 'linewise))))
        (mapcar #'bash-backend-just--body-line (cdr body))))))
 
 (defun bash-backend-just-emit (ast)

@@ -66,6 +66,12 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
   (let ((report (bash-shellcheck program)))
     (when report (ert-fail (list "ShellCheck complained" report program)))))
 
+(defmacro bash-test--with-dir (var &rest body)
+  "Run BODY with VAR bound to a fresh temporary directory."
+  (declare (indent 1))
+  `(let ((,var (file-name-as-directory (make-temp-file "bash-test" t))))
+     (unwind-protect (progn ,@body) (delete-directory ,var t))))
+
 ;;;; Quoting
 
 (ert-deftest bash-test-literal-quoting ()
@@ -565,6 +571,21 @@ r $a *more:
     (should (equal (bash-test--just forms "sub") '(0 . "a\nb\n")))
     (should (equal (bash-test--just forms "dflt") '(0 . "a\nb\n")))))
 
+(ert-deftest bash-test-just-quiet ()
+  ":quiet silences both kinds of recipe; @ would make just echo a script."
+  (should (string-prefix-p "@r:" (bash-test--j '(recipe r () :quiet t (echo hi)))))
+  (should (string-prefix-p "r:" (bash-test--j '(recipe r () :quiet t :script t (echo hi)))))
+  (skip-unless bash-test--just-p)
+  (bash-test--with-dir dir
+    (let ((src (expand-file-name "q.jel" dir)))
+      (with-temp-file src
+        (insert "(recipe a () :quiet t (echo hi))\n(recipe b () :quiet t :script t (echo hi))\n"))
+      (let ((out (bash-compile-file src)))
+        (dolist (r '("a" "b"))
+          (with-temp-buffer
+            (should (eql 0 (call-process bash-just-program nil t nil "--justfile" out r)))
+            (should (equal "hi\n" (buffer-string)))))))))
+
 (ert-deftest bash-test-just-errors ()
   (dolist (forms '(((echo "not in a recipe"))
                    ((recipe r () (recipe inner ())))
@@ -684,12 +705,6 @@ r $a *more:
       (delete-directory dir t))))
 
 ;;;; Checking generated files
-
-(defmacro bash-test--with-dir (var &rest body)
-  "Run BODY with VAR bound to a fresh temporary directory."
-  (declare (indent 1))
-  `(let ((,var (file-name-as-directory (make-temp-file "bash-test" t))))
-     (unwind-protect (progn ,@body) (delete-directory ,var t))))
 
 (defun bash-test--emacs (&rest args)
   "Run this Emacs in batch with bash.el on the load path; return (STATUS . OUTPUT)."
