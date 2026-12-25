@@ -178,7 +178,11 @@ by Bash even when quoted; assign it to a variable and use that as the default"
      (let* ((sym (pcase op ('= "==") ('/= "!=") ('and "&&") ('or "||") ('not "!")
                         (_ (symbol-name op))))
             (s (if (and (memq op '(- not)) (null (cdr args)))
-                   (concat sym (bash-backend-bash--arith (car args) t))
+                   (let ((arg (bash-backend-bash--arith (car args) t)))
+                     ;; Bash reads -- as a decrement.
+                     (if (and (eq op '-) (string-prefix-p "-" arg))
+                         (concat "-(" arg ")")
+                       (concat sym arg)))
                  (mapconcat (lambda (a) (bash-backend-bash--arith a t))
                             args (concat " " sym " ")))))
        (if (and nested (cdr args)) (concat "(" s ")") s)))))

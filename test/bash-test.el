@@ -221,6 +221,13 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
                                    (f) (echo ($ i))))
                  "global\n")))
 
+(ert-deftest bash-test-double-negative ()
+  "Negating a negative must not emit --, which is a decrement."
+  (should (equal (bash-test--out '((setq i 10 n 4)
+                                   (decf i (- n))
+                                   (echo ($ i) ($ n) (- -3) (- (- (- n))) (- 5 -3))))
+                 "14 4 3 -4 8\n")))
+
 ;;;; Error handling
 
 (ert-deftest bash-test-condition-case ()
