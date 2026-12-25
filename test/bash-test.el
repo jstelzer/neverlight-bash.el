@@ -187,6 +187,14 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
                                    (if (string-suffix-p "c" ($ a)) (echo suffix))))
                  "literal\nsuffix\n")))
 
+(ert-deftest bash-test-operator-shaped-literals ()
+  "In a test, a string that spells an operator is still a string."
+  (dolist (s '("-n" "-f" "-eq" "=" "==" "!=" "=~" "<" "!" "(" "-a"))
+    (let ((bash-test--shellcheck-p nil))  ; it objects to constant tests
+      (should (equal (bash-test--out `((if (string= ,s ,s) (echo same) (echo different))
+                                       (if (string-empty-p ,s) (echo empty) (echo full))))
+                     "same\nfull\n")))))
+
 (ert-deftest bash-test-redirect ()
   (should (equal (bash-test--c '(echo hi (> "out file") (2>& 1))) "echo hi > 'out file' 2>&1"))
   (should (equal (bash-test--c '(redirect (progn (a) (b)) (>> "log")))

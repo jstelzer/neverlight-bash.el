@@ -162,6 +162,17 @@ by Bash even when quoted; assign it to a variable and use that as the default"
   "Render WORDS separated by spaces."
   (mapconcat #'bash-backend-bash--word words " "))
 
+;;;; Tests
+
+(defun bash-backend-bash--test-item (item)
+  "Render ITEM of a [[ ]] test, quoting literals that look like operators."
+  (if (eq (car item) :op)
+      (cadr item)
+    (let ((s (bash-backend-bash--word item)))
+      (if (string-match-p "\\`\\(?:-[A-Za-z]+\\|==?\\)\\'" s)
+          (concat "'" s "'")
+        s))))
+
 ;;;; Arithmetic
 
 (defun bash-backend-bash--arith (e &optional nested)
@@ -436,9 +447,7 @@ before CLEANUP is armed."
              '("}")))
     (`(:test ,items)
      (list (concat "[[ "
-                   (mapconcat (lambda (i)
-                                (if (eq (car i) :op) (cadr i) (bash-backend-bash--word i)))
-                              items " ")
+                   (mapconcat #'bash-backend-bash--test-item items " ")
                    " ]]")))
     (`(:arith-test ,e) (list (concat "(( " (bash-backend-bash--arith e) " ))")))
     (`(:redirect ,stmt ,redirs)
