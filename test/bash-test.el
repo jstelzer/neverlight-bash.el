@@ -440,11 +440,19 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
     (should (equal (bash-brainfuck-run code)
                    "Hello, world!\nabccabccabcc\nhéllo ✓\n"))))
 
+(ert-deftest bash-test-brainfuck-default ()
+  (should (equal (bash-brainfuck-run
+                  (bash-compile '((setq x "" y "set")
+                                  (echo ($ x "fallback") ($ y "no") ($ z "unset")))
+                                :backend 'brainfuck))
+                 "fallback set unset\n")))
+
 (ert-deftest bash-test-brainfuck-refuses ()
   (dolist (form '((pipe (ls) (wc))
                   (ls)
                   (echo hi (> "file"))
                   (dotimes (i 2) (echo ($ i)))
+                  (progn (setq x "a") (dotimes (i 2) (echo ($ x)) (setq x "b")))
                   (echo (sub (date)))
                   (defun f () (true))))
     (should-error (bash-compile (list form) :backend 'brainfuck)
