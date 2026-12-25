@@ -269,6 +269,21 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
                          "hi\nremoved\n")))
       (delete-directory dir t))))
 
+(ert-deftest bash-test-unwind-protect-status ()
+  "A failing cleanup neither stops the cleanup nor replaces the body's status."
+  (should (equal (bash-test--run '((strict)
+                                   (unwind-protect (exit 7) (false) (echo cleaned))))
+                 '(7 . "cleaned\n")))
+  (should (equal (bash-test--run '((strict)
+                                   (unwind-protect (true) (false) (echo cleaned))
+                                   (echo after)))
+                 '(0 . "cleaned\nafter\n")))
+  ;; Cleanup can still see how the body ended, or decide otherwise.
+  (should (equal (bash-test--run '((strict) (unwind-protect (exit 7) (echo (status)))))
+                 '(7 . "7\n")))
+  (should (equal (car (bash-test--run '((unwind-protect (exit 7) (exit 3)))))
+                 3)))
+
 ;;;; Macros and compile-time evaluation
 
 (ert-deftest bash-test-macros ()

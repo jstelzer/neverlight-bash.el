@@ -300,15 +300,29 @@ by Bash even when quoted; assign it to a variable and use that as the default"
                  (when (and (null var) (bash--empty-p handler)) '(":"))))
         '("fi"))))))
 
+(defun bash-backend-bash--status-p (x)
+  "Non-nil if X reads $?."
+  (cond ((equal x '(:status)) t)
+        ((consp x) (or (bash-backend-bash--status-p (car x))
+                       (bash-backend-bash--status-p (cdr x))))))
+
 (defun bash-backend-bash--unwind (body cleanup)
-  "Render an unwind-protect: run BODY in a subshell that always runs CLEANUP."
+  "Render an unwind-protect: run BODY in a subshell that always runs CLEANUP.
+CLEANUP runs with errexit off, so that all of it runs, and the subshell
+then exits with BODY's status."
   (let ((fn (format "__cleanup%d" (cl-incf bash-backend-bash--counter))))
     (append
      '("(")
      (bash-backend-bash--indent
       (append (list "# shellcheck disable=SC2329 # invoked via trap"
                     (concat fn "() {"))
-              (bash-backend-bash--block cleanup)
+              (bash-backend-bash--indent
+               (append '("local __status=$?" "set +e")
+                       ;; Those two reset $?; put it back if CLEANUP looks.
+                       (when (bash-backend-bash--status-p cleanup)
+                         '("( exit \"$__status\" )"))
+                       (bash-backend-bash--stmt cleanup)
+                       '("exit \"$__status\"")))
               (list "}"
                     (concat "trap " fn " EXIT")
                     "trap 'exit 130' INT"

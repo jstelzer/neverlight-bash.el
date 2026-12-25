@@ -222,8 +222,8 @@ Redirection specs are `(> w)`, `(>> w)`, `(< w)`, `(<<< w)`, `(2> w)`,
 The body stops at its first failure whether or not `set -e` is on. The
 handler sees the status in `rc`, and the caller's `errexit` setting is
 restored afterwards. `(unwind-protect body cleanup…)` runs `cleanup` however
-`body` ends: success, failure, `exit`, Ctrl-C or `TERM`. The body's exit
-status is preserved.
+`body` ends: success, failure, `exit`, Ctrl-C or `TERM`. All of `cleanup` runs
+even if part of it fails, and the body's exit status is preserved.
 
 Standard macros, all defined with `bash-defmacro` in `bash.el`:
 
