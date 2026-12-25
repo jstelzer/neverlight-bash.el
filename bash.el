@@ -930,12 +930,15 @@ Write the result to OUTPUT, which defaults to `bash-output-file', and
 return OUTPUT.  BACKEND defaults to `bash-source-backend'."
   (interactive "fCompile bash.el file: ")
   (pcase-let* ((`(,output ,backend ,program) (bash--compile-source file output backend))
-               (tmp (concat output ".tmp")))
+               (tmp (make-temp-file (concat (expand-file-name output) ".") nil ".tmp")))
     ;; Write then rename, so a script may safely regenerate itself while running.
-    (let ((coding-system-for-write 'utf-8-unix))
-      (write-region program nil tmp nil 'silent))
-    (set-file-modes tmp (or (plist-get (bash-get-backend backend) :file-mode) #o755))
-    (rename-file tmp output t)
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region program nil tmp nil 'silent))
+          (set-file-modes tmp (or (plist-get (bash-get-backend backend) :file-mode) #o755))
+          (rename-file tmp output t))
+      (when (file-exists-p tmp) (delete-file tmp)))
     (when (called-interactively-p 'interactive)
       (message "Wrote %s" output))
     output))

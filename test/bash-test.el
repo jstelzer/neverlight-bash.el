@@ -500,6 +500,24 @@ r $a *more:
       (should (string-match-p "line 2" (error-message-string err)))))
   (should-error (bash-read-forms "(a))") :type 'bash-compile-error))
 
+(ert-deftest bash-test-compile-file-temporary ()
+  "Compiling touches nothing but the output, and cleans up if it fails."
+  (let ((dir (make-temp-file "bash-test" t)))
+    (unwind-protect
+        (let ((src (expand-file-name "test.bel" dir))
+              (draft (expand-file-name "test.sh.tmp" dir)))
+          (with-temp-file src (insert "(echo hi)\n"))
+          (with-temp-file draft (insert "my draft\n"))
+          (should (eql (file-modes (bash-compile-file src)) #o755))
+          (should (equal "my draft\n" (with-temp-buffer (insert-file-contents draft)
+                                                        (buffer-string))))
+          ;; The rename fails: the output is a non-empty directory.
+          (make-directory (expand-file-name "out/sub" dir) t)
+          (should-error (bash-compile-file src (expand-file-name "out" dir)))
+          (should (equal (directory-files dir nil "\\`[^.]")
+                         '("out" "test.bel" "test.sh" "test.sh.tmp"))))
+      (delete-directory dir t))))
+
 ;;;; Checking generated files
 
 (defmacro bash-test--with-dir (var &rest body)
