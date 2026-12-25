@@ -342,7 +342,8 @@ OUTPUT is stdout only: just echoes linewise recipe lines to stderr."
   "Assert every recipe body in FORMS, read from SOURCE, passes ShellCheck."
   (let ((bash-current-source (or source "justfile.jel")))
     (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms)))
-      (bash-test--shellcheck-clean (cdr s)))))
+      (when bash-test--shellcheck-p
+        (bash-test--shellcheck-clean (cdr s))))))
 
 (ert-deftest bash-test-just-linewise ()
   (should (equal (bash-test--j '(recipe check ()
