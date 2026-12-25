@@ -90,6 +90,11 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
   (should (equal (bash-test--c '(echo (sub (date +%s)))) "echo \"$(date +%s)\""))
   (should (equal (bash-test--c '(echo (+ ($ x) 1))) "echo \"$(( x + 1 ))\"")))
 
+(ert-deftest bash-test-reference-before-empty-part ()
+  (should (equal (bash-test--c '(echo (concat ($ x) "" "bc"))) "echo \"${x}bc\""))
+  (should (equal (bash-test--c '(echo (concat ($ x) "" ($ y)))) "echo \"$x$y\""))
+  (should (equal (bash-test--c '(echo ($ z (concat ($ x) "" "bc")))) "echo \"${z:-${x}bc}\"")))
+
 (ert-deftest bash-test-glob-quoting ()
   (should (equal (bash-test--c '(ls (glob "*.el"))) "ls *.el"))
   (should (equal (bash-test--c '(ls (glob "My Docs/*.txt"))) "ls My\\ Docs/*.txt"))

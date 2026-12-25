@@ -69,7 +69,7 @@ are left alone: quoting one would turn the keyword into a command.")
   "Non-nil if PART starts with a character that could extend a variable reference.
 That is a name character, or \"[\", which reads as a subscript even
 though Bash itself does not take one without braces."
-  (and (eq (car part) :lit)
+  (and (memq (car part) '(:lit :glob))
        (string-match-p "\\`[[A-Za-z0-9_]" (cadr part))))
 
 (defun bash-backend-bash--plain-default-p (parts)
@@ -107,7 +107,11 @@ by Bash even when quoted; assign it to a variable and use that as the default"
 
 (defun bash-backend-bash--dq-inner (parts)
   "Render PARTS as the inside of a double-quoted string."
-  (let ((out nil))
+  (let ((out nil)
+        ;; An empty part would hide the one after it from the reference before.
+        (parts (cl-remove-if (lambda (p) (and (memq (car p) '(:lit :glob :raw))
+                                              (equal (cadr p) "")))
+                             parts)))
     (while parts
       (let ((p (pop parts)))
         (push (pcase p
