@@ -67,21 +67,32 @@
 (defvar bash--macros (make-hash-table :test #'eq)
   "Global bash.el macros, keyed by symbol.")
 
+(defvar bash--backend-macros (make-hash-table :test #'equal)
+  "Macros that exist only for one backend, keyed by (BACKEND . SYMBOL).")
+
 (defvar bash--local-macros nil
   "Macros defined by the program currently being compiled.")
 
+(defvar bash--parse-backend nil
+  "Backend the current program is being parsed for, or nil.")
+
 (defmacro bash-defmacro (name arglist &rest body)
   "Define NAME as a bash.el macro.
-ARGLIST is a `cl-defun' style argument list; BODY returns the
-expansion, a bash.el form."
+NAME may also be (NAME BACKEND), for a macro that only programs compiled
+with BACKEND see.  ARGLIST is a `cl-defun' style argument list; BODY
+returns the expansion, a bash.el form."
   (declare (indent defun) (doc-string 3))
-  `(progn (puthash ',name (cl-function (lambda ,arglist ,@body)) bash--macros)
-          ',name))
+  (pcase-let ((`(,name ,backend) (ensure-list name)))
+    `(progn (puthash ,(if backend `'(,backend . ,name) `',name)
+                     (cl-function (lambda ,arglist ,@body))
+                     ,(if backend 'bash--backend-macros 'bash--macros))
+            ',name)))
 
 (defun bash--macro-function (sym)
   "Return the macro function for SYM, or nil."
   (and (symbolp sym)
        (or (and bash--local-macros (gethash sym bash--local-macros))
+           (gethash (cons bash--parse-backend sym) bash--backend-macros)
            (gethash sym bash--macros))))
 
 (defun bash--expand (form)
@@ -831,9 +842,10 @@ PROPS is a plist with:
 
 ;;;; Entry points
 
-(defun bash-parse (forms)
-  "Compile the list FORMS to a core AST."
+(defun bash-parse (forms &optional backend)
+  "Compile the list FORMS to a core AST, with BACKEND's own macros available."
   (let ((bash--local-macros (make-hash-table :test #'eq))
+        (bash--parse-backend backend)
         (bash--in-function nil)
         (bash--in-recipe nil)
         (bash--form-stack nil))
@@ -841,7 +853,7 @@ PROPS is a plist with:
 
 (cl-defun bash-compile (forms &key (backend bash-default-backend))
   "Compile the list FORMS with BACKEND and return the code as a string."
-  (funcall (plist-get (bash-get-backend backend) :emit) (bash-parse forms)))
+  (funcall (plist-get (bash-get-backend backend) :emit) (bash-parse forms backend)))
 
 (defvar bash-current-source nil
   "Name of the source file being compiled, or nil.
@@ -852,7 +864,7 @@ Bound by `bash-compile-program', so macros can refer to it.")
 SOURCE names the source file in the generated header."
   (let ((program-fn (plist-get (bash-get-backend backend) :program))
         (bash-current-source source))
-    (funcall program-fn (bash-parse forms) source)))
+    (funcall program-fn (bash-parse forms backend) source)))
 
 (defmacro bash (&rest forms)
   "Compile FORMS to Bash and return the code as a string."

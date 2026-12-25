@@ -190,7 +190,7 @@ and exported parameters are declared so ShellCheck knows they are set."
 
 ;;;; The check rail
 
-(bash-defmacro check-justfile (&key (name 'check-justfile) source)
+(bash-defmacro (check-justfile just) (&key (name 'check-justfile) source)
   "A recipe NAME that fails if the justfile is not what SOURCE compiles to.
 SOURCE defaults to the file being compiled.  This is the one recipe
 that needs Emacs and bash.el: run it in CI, not on deploy hosts.  It

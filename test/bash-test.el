@@ -341,7 +341,7 @@ OUTPUT is stdout only: just echoes linewise recipe lines to stderr."
 (defun bash-test--just-scripts-clean (forms &optional source)
   "Assert every recipe body in FORMS, read from SOURCE, passes ShellCheck."
   (let ((bash-current-source (or source "justfile.jel")))
-    (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms)))
+    (dolist (s (bash-backend-just-recipe-scripts (bash-parse forms 'just)))
       (when bash-test--shellcheck-p
         (bash-test--shellcheck-clean (cdr s))))))
 
@@ -602,6 +602,11 @@ r $a *more:
         (save-window-excursion (bash-run-buffer)))
       (should (string-search "--check justfile.jel" program)))
     (set-buffer-modified-p nil)))
+
+(ert-deftest bash-test-backend-macro-scope ()
+  "check-justfile means nothing special outside a justfile."
+  (should (equal (bash-test--c '(defun check-justfile () (true)) '(check-justfile))
+                 "check-justfile() {\n  true\n}\n\ncheck-justfile")))
 
 (ert-deftest bash-test-check-justfile-runs ()
   "The generated rail passes on a fresh justfile and fails after a hand edit."

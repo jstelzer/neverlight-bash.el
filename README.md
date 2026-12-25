@@ -254,7 +254,8 @@ Standard macros, all defined with `bash-defmacro` in `bash.el`:
 ```
 
 `defmacro` inside a program is local to that compilation. `bash-defmacro`
-in Emacs Lisp defines a macro for every program.
+in Emacs Lisp defines a macro for every program, or with `(name backend)` in
+place of the name, for every program compiled with that backend.
 
 ### Things that will bite you
 
