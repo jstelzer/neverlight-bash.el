@@ -306,15 +306,17 @@ by Bash even when quoted; assign it to a variable and use that as the default"
         ((consp x) (or (bash-backend-bash--status-p (car x))
                        (bash-backend-bash--status-p (cdr x))))))
 
-(defun bash-backend-bash--unwind (body cleanup)
+(defun bash-backend-bash--unwind (body cleanup setup)
   "Render an unwind-protect: run BODY in a subshell that always runs CLEANUP.
 CLEANUP runs with errexit off, so that all of it runs, and the subshell
-then exits with BODY's status."
+then exits with BODY's status.  SETUP, if non-nil, runs in the subshell
+before CLEANUP is armed."
   (let ((fn (format "__cleanup%d" (cl-incf bash-backend-bash--counter))))
     (append
      '("(")
      (bash-backend-bash--indent
-      (append (list "# shellcheck disable=SC2329 # invoked via trap"
+      (append (and setup (bash-backend-bash--stmt setup))
+              (list "# shellcheck disable=SC2329 # invoked via trap"
                     (concat fn "() {"))
               (bash-backend-bash--indent
                (append '("local __status=$?" "set +e")
@@ -408,7 +410,7 @@ then exits with BODY's status."
      (let ((lines (bash-backend-bash--operand stmt '(:and :or :not))))
        (append (butlast lines) (list (concat (car (last lines)) " &")))))
     (`(:try ,body ,var ,handler ,localp) (bash-backend-bash--try body var handler localp))
-    (`(:unwind ,body ,cleanup) (bash-backend-bash--unwind body cleanup))
+    (`(:unwind ,body ,cleanup ,setup) (bash-backend-bash--unwind body cleanup setup))
     (`(:raw ,text) (split-string text "\n"))
     (`(:comment ,text)
      (mapcar (lambda (l) (string-trim-right (concat "# " l))) (split-string text "\n")))

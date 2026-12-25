@@ -284,6 +284,40 @@ OUTPUT combines stdout and stderr.  The program must also pass ShellCheck."
   (should (equal (car (bash-test--run '((unwind-protect (exit 7) (exit 3)))))
                  3)))
 
+(ert-deftest bash-test-with-temp-target ()
+  "Cleanup removes exactly what was created, whatever the body does."
+  (let* ((dir (file-name-as-directory (file-truename (make-temp-file "bash-temp" t))))
+         (default-directory dir))
+    (unwind-protect
+        (cl-flet ((left (forms)
+                    (should (eql 0 (car (bash-test--run (cons '(strict) forms)))))
+                    (directory-files dir nil "\\`[^.]")))
+          (make-directory "keep")
+          ;; Reassigning the variable.
+          (should (equal (left '((with-tempdir (d "./t.XXXXXX") (setq d "keep")))) '("keep")))
+          (should (equal (left '((with-tempfile (f "./t.XXXXXX") (setq f "keep")))) '("keep")))
+          ;; A relative path and a cd.
+          (should (equal (left '((with-tempdir (d "t.XXXXXX") (cd "/")))) '("keep")))
+          ;; The same name, nested.
+          (should (equal (left '((with-tempdir (d "./a.XXXXXX")
+                                   (with-tempdir (d "./b.XXXXXX") (true)))))
+                         '("keep")))
+          ;; Recursion that exits from inside.
+          (should (eql 7 (car (bash-test--run
+                               '((strict)
+                                 (defun f (n)
+                                   (with-tempdir (d "./r.XXXXXX")
+                                     (when (> n 0) (f (- n 1)))
+                                     (exit 7)))
+                                 (f 2))))))
+          (should (equal (directory-files dir nil "\\`[^.]") '("keep")))
+          ;; No temporary, no body, strict or not.
+          (let ((r (bash-test--run '((with-tempdir (d "./missing/t.XXXXXX") (echo ran))
+                                     (echo after)))))
+            (should (eql (car r) 1))
+            (should-not (string-match-p "ran\\|after" (cdr r)))))
+      (delete-directory dir t))))
+
 ;;;; Macros and compile-time evaluation
 
 (ert-deftest bash-test-macros ()

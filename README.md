@@ -225,7 +225,7 @@ restored afterwards. `(unwind-protect body cleanup…)` runs `cleanup` however
 `body` ends: success, failure, `exit`, Ctrl-C or `TERM`. All of `cleanup` runs
 even if part of it fails, and the body's exit status is preserved.
 
-Standard macros, all defined with `bash-defmacro` in `bash.el`:
+Standard macros, and two special forms for temporary files:
 
 | Macro                                               | Does                                                                           |
 |-----------------------------------------------------|--------------------------------------------------------------------------------|
@@ -236,7 +236,7 @@ Standard macros, all defined with `bash-defmacro` in `bash.el`:
 | `(ignore-errors …)`                                 | run until the first failure, then carry on                                     |
 | `(silently …)`, `(to-stderr …)`                     | `>/dev/null 2>&1`, `>&2`                                                       |
 | `(command-exists-p c)`, `(require-commands c…)`     |                                                                                |
-| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens                                           |
+| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens; exits if `mktemp` fails                  |
 
 ### Macros
 

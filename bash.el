@@ -303,7 +303,7 @@ BODY returns a list of word parts."
 ;;   (:case WORD ((PATTERNS BODY)...)) (:func NAME DOC BODY)
 ;;   (:test ITEMS)                     (:arith-test EXPR)
 ;;   (:redirect STMT REDIRS)           (:subshell BODY)  (:background STMT)
-;;   (:try BODY VAR HANDLER LOCALP)    (:unwind BODY CLEANUP)
+;;   (:try BODY VAR HANDLER LOCALP)    (:unwind BODY CLEANUP SETUP)
 ;;   (:raw STRING)                     (:comment STRING)
 ;;   (:recipe NAME DOC PARAMS DEPS AFTER FLAGS BODY)   justfile only
 ;;
@@ -655,7 +655,32 @@ Lisp loops bind their variable; Bash loops clobber a global."
           bash--in-function)))
 
 (bash--defspecial unwind-protect (bodyform &rest cleanup)
-  (list :unwind (bash--stmt bodyform) (bash--body cleanup)))
+  (list :unwind (bash--stmt bodyform) (bash--body cleanup) nil))
+
+(defun bash--with-temp (spec make remove body)
+  "Bind the variable in SPEC to a fresh path from command MAKE around BODY.
+SPEC is (VAR ARGS...); afterwards, run command REMOVE on the path.
+Cleanup uses its own copy of the path, made absolute, because BODY may
+assign VAR or change directory.  The copy is set inside the
+`unwind-protect' subshell, so nested and recursive uses keep their own."
+  (unless (consp spec) (bash--error "Malformed temporary spec: %S" spec))
+  (let ((var (car spec)))
+    (bash--seq
+     (list (bash--body
+            `(,@(when bash--in-function `((local ,var)))
+              (or (setq ,var (sub (,@make ,@(cdr spec)))) (exit 1))))
+           (list :unwind
+                 (bash--body body)
+                 (bash--stmt `(,@remove ($ __temp)))
+                 (bash--body `((setq __temp ($ ,var))
+                               (or (string-prefix-p "/" ($ __temp))
+                                   (setq __temp (concat ($ PWD) "/" ($ __temp)))))))))))
+
+(bash--defspecial with-tempfile (spec &rest body)
+  (bash--with-temp spec '(mktemp) '(rm -f --) body))
+
+(bash--defspecial with-tempdir (spec &rest body)
+  (bash--with-temp spec '(mktemp -d) '(rm -rf --) body))
 
 ;;;;; Recipes (justfile backend)
 
@@ -780,18 +805,6 @@ Lisp loops bind their variable; Bash loops clobber a global."
 (bash-defmacro ignore-errors (&rest body)
   "Run BODY, stopping at its first failure and carrying on regardless."
   `(condition-case nil (progn ,@body) (error)))
-
-(bash-defmacro with-tempfile (spec &rest body)
-  "SPEC is (VAR MKTEMP-ARGS...).  Bind VAR to a fresh temp file around BODY."
-  `(progn (setq-local ,(car spec) (sub (mktemp ,@(cdr spec))))
-          (unwind-protect (progn ,@body)
-            (rm -f -- ($ ,(car spec))))))
-
-(bash-defmacro with-tempdir (spec &rest body)
-  "SPEC is (VAR MKTEMP-ARGS...).  Bind VAR to a fresh temp directory around BODY."
-  `(progn (setq-local ,(car spec) (sub (mktemp -d ,@(cdr spec))))
-          (unwind-protect (progn ,@body)
-            (rm -rf -- ($ ,(car spec))))))
 
 (bash-defmacro main (&rest body)
   "Define BODY as function `main' and call it with the script's arguments.
