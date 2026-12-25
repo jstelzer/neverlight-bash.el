@@ -22,7 +22,10 @@ byte-compile() {
   (
     # shellcheck disable=SC2329 # invoked via trap
     __cleanup1() {
+      local __status=$?
+      set +e
       rm -f -- *.elc
+      exit "$__status"
     }
     trap __cleanup1 EXIT
     trap 'exit 130' INT

@@ -76,7 +76,8 @@
           (cond ((eq (cdr binding) :loop-counter)
                  (bash-backend-brainfuck--refuse
                   part (format "The loop variable `%s' is a number, and Brainfuck has no idea what a number is" name)))
-                (binding (cdr binding))
+                ;; Like ${x:-default}, a default also covers an empty value.
+                ((and binding (not (and default (equal (cdr binding) "")))) (cdr binding))
                 (default (bash-backend-brainfuck--word (cons :word default)))
                 (t (bash-backend-brainfuck--refuse
                     part (format "`%s' is not a compile-time constant" name))))))
@@ -109,6 +110,9 @@
              (concat (string-join args " ") (if newline "\n" "")))))
          (_ (bash-backend-brainfuck--refuse
              (intern cmd) "Brainfuck has eight instructions and none of them is that")))))
+    ((and `(:assign . ,_) (guard (> bash-backend-brainfuck--depth 0)))
+     (bash-backend-brainfuck--refuse
+      node "The loop body is compiled once, so its variables cannot vary. Assign outside the loop"))
     (`(:assign ,name ,(and value `(:word . ,_)) ,_kind)
      (push (cons name (bash-backend-brainfuck--word value)) bash-backend-brainfuck--env))
     (`(:dotimes ,name (:num ,n) ,body)

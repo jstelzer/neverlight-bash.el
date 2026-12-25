@@ -16,11 +16,16 @@ backup() {
   local archive
   archive="$dest/backup-$(date +%Y%m%dT%H%M%S).tar.gz"
   local partial
-  partial="$(mktemp "$dest/.partial.XXXXXX")"
+  partial="$(mktemp "$dest/.partial.XXXXXX")" || exit 1
   (
+    __temp="$partial"
+    [[ "$__temp" == /* ]] || __temp="$PWD/$__temp"
     # shellcheck disable=SC2329 # invoked via trap
     __cleanup1() {
-      rm -f -- "$partial"
+      local __status=$?
+      set +e
+      rm -f -- "$__temp"
+      exit "$__status"
     }
     trap __cleanup1 EXIT
     trap 'exit 130' INT

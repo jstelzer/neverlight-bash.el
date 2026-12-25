@@ -222,10 +222,10 @@ Redirection specs are `(> w)`, `(>> w)`, `(< w)`, `(<<< w)`, `(2> w)`,
 The body stops at its first failure whether or not `set -e` is on. The
 handler sees the status in `rc`, and the caller's `errexit` setting is
 restored afterwards. `(unwind-protect body cleanup…)` runs `cleanup` however
-`body` ends: success, failure, `exit`, Ctrl-C or `TERM`. The body's exit
-status is preserved.
+`body` ends: success, failure, `exit`, Ctrl-C or `TERM`. All of `cleanup` runs
+even if part of it fails, and the body's exit status is preserved.
 
-Standard macros, all defined with `bash-defmacro` in `bash.el`:
+Standard macros, and two special forms for temporary files:
 
 | Macro                                               | Does                                                                           |
 |-----------------------------------------------------|--------------------------------------------------------------------------------|
@@ -236,7 +236,7 @@ Standard macros, all defined with `bash-defmacro` in `bash.el`:
 | `(ignore-errors …)`                                 | run until the first failure, then carry on                                     |
 | `(silently …)`, `(to-stderr …)`                     | `>/dev/null 2>&1`, `>&2`                                                       |
 | `(command-exists-p c)`, `(require-commands c…)`     |                                                                                |
-| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens                                           |
+| `(with-tempfile (var) …)`, `(with-tempdir (var) …)` | removed afterwards, whatever happens; exits if `mktemp` fails                  |
 
 ### Macros
 
@@ -254,7 +254,8 @@ Standard macros, all defined with `bash-defmacro` in `bash.el`:
 ```
 
 `defmacro` inside a program is local to that compilation. `bash-defmacro`
-in Emacs Lisp defines a macro for every program.
+in Emacs Lisp defines a macro for every program, or with `(name backend)` in
+place of the name, for every program compiled with that backend.
 
 ### Things that will bite you
 
@@ -270,7 +271,9 @@ in Emacs Lisp defines a macro for every program.
   don't survive. Assign before, or use the status.
 - **Bash's own `set -e` rule still applies.** A function called as a
   condition (`(if (f) …)`, `(and (f) …)`) runs with `errexit` off, and
-  nothing inside can turn it back on.
+  nothing inside can turn it back on. That goes for a `condition-case` in
+  the function, too: its body won't stop at a failure. Written directly in
+  a condition, `condition-case` and `ignore-errors` are compile errors.
 - **A literal `{` in a `${x:-default}` value gets brace-expanded by Bash
   even inside quotes.** bash.el refuses to compile it rather than emit the
   wrong thing. Put it in a variable and use that variable as the default.

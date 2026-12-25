@@ -67,21 +67,32 @@
 (defvar bash--macros (make-hash-table :test #'eq)
   "Global bash.el macros, keyed by symbol.")
 
+(defvar bash--backend-macros (make-hash-table :test #'equal)
+  "Macros that exist only for one backend, keyed by (BACKEND . SYMBOL).")
+
 (defvar bash--local-macros nil
   "Macros defined by the program currently being compiled.")
 
+(defvar bash--parse-backend nil
+  "Backend the current program is being parsed for, or nil.")
+
 (defmacro bash-defmacro (name arglist &rest body)
   "Define NAME as a bash.el macro.
-ARGLIST is a `cl-defun' style argument list; BODY returns the
-expansion, a bash.el form."
+NAME may also be (NAME BACKEND), for a macro that only programs compiled
+with BACKEND see.  ARGLIST is a `cl-defun' style argument list; BODY
+returns the expansion, a bash.el form."
   (declare (indent defun) (doc-string 3))
-  `(progn (puthash ',name (cl-function (lambda ,arglist ,@body)) bash--macros)
-          ',name))
+  (pcase-let ((`(,name ,backend) (ensure-list name)))
+    `(progn (puthash ,(if backend `'(,backend . ,name) `',name)
+                     (cl-function (lambda ,arglist ,@body))
+                     ,(if backend 'bash--backend-macros 'bash--macros))
+            ',name)))
 
 (defun bash--macro-function (sym)
   "Return the macro function for SYM, or nil."
   (and (symbolp sym)
        (or (and bash--local-macros (gethash sym bash--local-macros))
+           (gethash (cons bash--parse-backend sym) bash--backend-macros)
            (gethash sym bash--macros))))
 
 (defun bash--expand (form)
@@ -292,7 +303,7 @@ BODY returns a list of word parts."
 ;;   (:case WORD ((PATTERNS BODY)...)) (:func NAME DOC BODY)
 ;;   (:test ITEMS)                     (:arith-test EXPR)
 ;;   (:redirect STMT REDIRS)           (:subshell BODY)  (:background STMT)
-;;   (:try BODY VAR HANDLER LOCALP)    (:unwind BODY CLEANUP)
+;;   (:try BODY VAR HANDLER LOCALP)    (:unwind BODY CLEANUP SETUP)
 ;;   (:raw STRING)                     (:comment STRING)
 ;;   (:recipe NAME DOC PARAMS DEPS AFTER FLAGS BODY)   justfile only
 ;;
@@ -644,7 +655,32 @@ Lisp loops bind their variable; Bash loops clobber a global."
           bash--in-function)))
 
 (bash--defspecial unwind-protect (bodyform &rest cleanup)
-  (list :unwind (bash--stmt bodyform) (bash--body cleanup)))
+  (list :unwind (bash--stmt bodyform) (bash--body cleanup) nil))
+
+(defun bash--with-temp (spec make remove body)
+  "Bind the variable in SPEC to a fresh path from command MAKE around BODY.
+SPEC is (VAR ARGS...); afterwards, run command REMOVE on the path.
+Cleanup uses its own copy of the path, made absolute, because BODY may
+assign VAR or change directory.  The copy is set inside the
+`unwind-protect' subshell, so nested and recursive uses keep their own."
+  (unless (consp spec) (bash--error "Malformed temporary spec: %S" spec))
+  (let ((var (car spec)))
+    (bash--seq
+     (list (bash--body
+            `(,@(when bash--in-function `((local ,var)))
+              (or (setq ,var (sub (,@make ,@(cdr spec)))) (exit 1))))
+           (list :unwind
+                 (bash--body body)
+                 (bash--stmt `(,@remove ($ __temp)))
+                 (bash--body `((setq __temp ($ ,var))
+                               (or (string-prefix-p "/" ($ __temp))
+                                   (setq __temp (concat ($ PWD) "/" ($ __temp)))))))))))
+
+(bash--defspecial with-tempfile (spec &rest body)
+  (bash--with-temp spec '(mktemp) '(rm -f --) body))
+
+(bash--defspecial with-tempdir (spec &rest body)
+  (bash--with-temp spec '(mktemp -d) '(rm -rf --) body))
 
 ;;;;; Recipes (justfile backend)
 
@@ -770,18 +806,6 @@ Lisp loops bind their variable; Bash loops clobber a global."
   "Run BODY, stopping at its first failure and carrying on regardless."
   `(condition-case nil (progn ,@body) (error)))
 
-(bash-defmacro with-tempfile (spec &rest body)
-  "SPEC is (VAR MKTEMP-ARGS...).  Bind VAR to a fresh temp file around BODY."
-  `(progn (setq-local ,(car spec) (sub (mktemp ,@(cdr spec))))
-          (unwind-protect (progn ,@body)
-            (rm -f -- ($ ,(car spec))))))
-
-(bash-defmacro with-tempdir (spec &rest body)
-  "SPEC is (VAR MKTEMP-ARGS...).  Bind VAR to a fresh temp directory around BODY."
-  `(progn (setq-local ,(car spec) (sub (mktemp -d ,@(cdr spec))))
-          (unwind-protect (progn ,@body)
-            (rm -rf -- ($ ,(car spec))))))
-
 (bash-defmacro main (&rest body)
   "Define BODY as function `main' and call it with the script's arguments.
 Wrapping a script in main also means Bash parses all of it before running any."
@@ -831,9 +855,10 @@ PROPS is a plist with:
 
 ;;;; Entry points
 
-(defun bash-parse (forms)
-  "Compile the list FORMS to a core AST."
+(defun bash-parse (forms &optional backend)
+  "Compile the list FORMS to a core AST, with BACKEND's own macros available."
   (let ((bash--local-macros (make-hash-table :test #'eq))
+        (bash--parse-backend backend)
         (bash--in-function nil)
         (bash--in-recipe nil)
         (bash--form-stack nil))
@@ -841,7 +866,7 @@ PROPS is a plist with:
 
 (cl-defun bash-compile (forms &key (backend bash-default-backend))
   "Compile the list FORMS with BACKEND and return the code as a string."
-  (funcall (plist-get (bash-get-backend backend) :emit) (bash-parse forms)))
+  (funcall (plist-get (bash-get-backend backend) :emit) (bash-parse forms backend)))
 
 (defvar bash-current-source nil
   "Name of the source file being compiled, or nil.
@@ -852,7 +877,7 @@ Bound by `bash-compile-program', so macros can refer to it.")
 SOURCE names the source file in the generated header."
   (let ((program-fn (plist-get (bash-get-backend backend) :program))
         (bash-current-source source))
-    (funcall program-fn (bash-parse forms) source)))
+    (funcall program-fn (bash-parse forms backend) source)))
 
 (defmacro bash (&rest forms)
   "Compile FORMS to Bash and return the code as a string."
@@ -864,15 +889,29 @@ SOURCE names the source file in the generated header."
 
 ;;;; Files
 
+(defun bash--skip-blanks ()
+  "Move point past whitespace and comments, as the Lisp reader would."
+  (while (progn (skip-chars-forward "\0- \u00a0")
+                (looking-at-p ";\\|#!"))
+    (forward-line 1)))
+
 (defun bash-read-forms (string)
-  "Read all forms in STRING."
+  "Read all forms in STRING.
+A form that is unfinished or malformed is a `bash-compile-error': reading
+only what comes before it would silently drop source."
   (with-temp-buffer
     (insert string)
     (goto-char (point-min))
     (let (forms)
-      (condition-case nil
-          (while t (push (read (current-buffer)) forms))
-        (end-of-file nil))
+      (while (progn (bash--skip-blanks) (not (eobp)))
+        (let ((line (line-number-at-pos)))
+          (condition-case err
+              (push (read (current-buffer)) forms)
+            (end-of-file
+             (bash--error "Unfinished form starting on line %d" line))
+            (invalid-read-syntax
+             (bash--error "Unreadable form starting on line %d: %s"
+                          line (error-message-string err))))))
       (nreverse forms))))
 
 (defun bash-file-backend (string)
@@ -916,12 +955,15 @@ Write the result to OUTPUT, which defaults to `bash-output-file', and
 return OUTPUT.  BACKEND defaults to `bash-source-backend'."
   (interactive "fCompile bash.el file: ")
   (pcase-let* ((`(,output ,backend ,program) (bash--compile-source file output backend))
-               (tmp (concat output ".tmp")))
+               (tmp (make-temp-file (concat (expand-file-name output) ".") nil ".tmp")))
     ;; Write then rename, so a script may safely regenerate itself while running.
-    (let ((coding-system-for-write 'utf-8-unix))
-      (write-region program nil tmp nil 'silent))
-    (set-file-modes tmp (or (plist-get (bash-get-backend backend) :file-mode) #o755))
-    (rename-file tmp output t)
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region program nil tmp nil 'silent))
+          (set-file-modes tmp (or (plist-get (bash-get-backend backend) :file-mode) #o755))
+          (rename-file tmp output t))
+      (when (file-exists-p tmp) (delete-file tmp)))
     (when (called-interactively-p 'interactive)
       (message "Wrote %s" output))
     output))
@@ -961,27 +1003,33 @@ OUTPUT as it is to OUTPUT as it should be."
 With --check, write nothing: instead fail, showing a diff, if any
 output is not exactly what its source compiles to.
 Usage:
-  emacs --batch -l bash -f bash-batch-compile [--check] [--backend NAME] FILE..."
-  (let ((backend nil) (check nil) (status 0))
+  emacs --batch -l bash -f bash-batch-compile [--check] [--backend NAME] FILE...
+Options apply to every file, wherever they appear."
+  (let ((backend nil) (check nil) (files nil) (status 0))
+    ;; Read every argument before touching any file, so that a trailing
+    ;; --check cannot arrive after the output has been overwritten.
     (while command-line-args-left
       (let ((arg (pop command-line-args-left)))
         (cond
-         ((equal arg "--backend") (setq backend (intern (pop command-line-args-left))))
+         ((equal arg "--backend")
+          (setq backend (intern (or (pop command-line-args-left)
+                                    (error "--backend wants a name")))))
          ((equal arg "--check") (setq check t))
-         (t
-          (condition-case err
-              (if (not check)
-                  (princ (format "%s -> %s\n" arg (bash-compile-file arg nil backend)))
-                (let ((drift (bash-check-file arg nil backend)))
-                  (if (not drift)
-                      (princ (format "%s: output up to date\n" arg))
-                    (setq status 1)
-                    (princ (format "%s: output is STALE; recompile it\n%s" arg drift)
-                           #'external-debugging-output))))
-            ((bash-compile-error file-error)
-             (setq status 1)
-             (princ (format "%s: %s\n" arg (error-message-string err))
-                    #'external-debugging-output)))))))
+         (t (push arg files)))))
+    (dolist (file (nreverse files))
+      (condition-case err
+          (if (not check)
+              (princ (format "%s -> %s\n" file (bash-compile-file file nil backend)))
+            (let ((drift (bash-check-file file nil backend)))
+              (if (not drift)
+                  (princ (format "%s: output up to date\n" file))
+                (setq status 1)
+                (princ (format "%s: output is STALE; recompile it\n%s" file drift)
+                       #'external-debugging-output))))
+        ((bash-compile-error file-error)
+         (setq status 1)
+         (princ (format "%s: %s\n" file (error-message-string err))
+                #'external-debugging-output))))
     (kill-emacs status)))
 
 ;;;; ShellCheck
@@ -1031,7 +1079,9 @@ Usage:
   (let* ((backend (bash--buffer-backend))
          (output (bash-run (bash-compile-program
                             (bash-read-forms (buffer-substring-no-properties (point-min) (point-max)))
-                            :backend backend)
+                            :backend backend
+                            :source (and buffer-file-name
+                                         (file-name-nondirectory buffer-file-name)))
                            backend)))
     (with-current-buffer (get-buffer-create "*bash.el run*")
       (let ((inhibit-read-only t))
