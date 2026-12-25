@@ -529,6 +529,42 @@ r $a *more:
   (should (equal (bash-test--j '(recipe r () (echo "{{x}}")))
                  "r:\n    echo '{{{{x}}'")))
 
+(ert-deftest bash-test-just-infers-script ()
+  "Statements that leave state for later ones make a script."
+  (cl-flet ((script-p (&rest body)
+              (string-search "#!" (bash-test--j `(recipe r () ,@body)))))
+    (dolist (s '((cd "subdir") (read x) (export X 1) (call command cd "subdir")
+                 (and (true) (setq x 1)) (or (cd "a") (cd "b")) (redirect (cd "a") (> "log"))
+                 (or (a) (exit 0)) (exit) (raw "cd subdir") (printf -v x hi)
+                 (test ($ x) =~ "a")))
+      (should (script-p s '(b))))
+    ;; Nothing follows, nothing leaks, or failing stops the recipe anyway.
+    (should-not (script-p '(cd "subdir")))
+    (should-not (script-p '(a) '(cd "subdir")))
+    (should-not (script-p '(and (cd "subdir") (a))))
+    (should-not (script-p '(subshell (cd "subdir")) '(b)))
+    (should-not (script-p '(pipe (a) (read x)) '(b)))
+    (should-not (script-p '(or (a) (exit 1)) '(b)))
+    (should-not (script-p '(printf "hi") '(b)))
+    ;; Explicit linewise is taken at its word.
+    (should-not (script-p :linewise t '(cd "subdir") '(b)))
+    ;; Newlines inside a statement span lines, too.
+    (should (script-p '(echo (sub (echo a) (echo b)))))
+    (should (script-p '(echo ($ x "a\nb"))))
+    (should-error (script-p :linewise t '(echo (sub (echo a) (echo b))))
+                  :type 'bash-compile-error)))
+
+(ert-deftest bash-test-just-inferred-script-runs ()
+  (skip-unless bash-test--just-p)
+  (let ((forms '((recipe dir () (cd "/") (pwd))
+                 (recipe var () (and (true) (setq flag "present")) (echo ($ flag)))
+                 (recipe sub () (echo (sub (echo a) (echo b))))
+                 (recipe dflt () (echo ($ unset "a\nb"))))))
+    (should (equal (bash-test--just forms "dir") '(0 . "/\n")))
+    (should (equal (bash-test--just forms "var") '(0 . "present\n")))
+    (should (equal (bash-test--just forms "sub") '(0 . "a\nb\n")))
+    (should (equal (bash-test--just forms "dflt") '(0 . "a\nb\n")))))
+
 (ert-deftest bash-test-just-errors ()
   (dolist (forms '(((echo "not in a recipe"))
                    ((recipe r () (recipe inner ())))

@@ -24,7 +24,10 @@
 ;;   statement.  Each line is its own shell, so nothing carries over.
 ;; - Anything else (control flow, assignments, functions,
 ;;   condition-case, ...) becomes a shebang recipe: one Bash script.
-;;   :script t and :linewise t force a strategy.
+;;   So does a body where a statement leaves state for later ones, such
+;;   as cd, read, export or a nested assignment.
+;;   :script t and :linewise t force a strategy; :linewise t accepts
+;;   that a cd, say, lasts for its own line only.
 ;;
 ;; Parameters are exported (just's $ sigil), so the body reads them as
 ;; ordinary variables, ($ target) -> "$target", and Bash does the
@@ -123,15 +126,52 @@ runs in its own shell, so they would be gone by the next line.")
         ((eq (car body) :seq) (cdr body))
         (t (list body))))
 
-(defun bash-backend-just--linewise (body)
-  "Return BODY as one line per statement, or a string saying why it cannot be."
+(defconst bash-backend-just--stateful-commands
+  '("." "alias" "builtin" "cd" "declare" "enable" "eval" "exec" "export"
+    "getopts" "let" "mapfile" "popd" "pushd" "read" "readarray" "readonly"
+    "set" "shopt" "source" "trap" "typeset" "ulimit" "umask" "unalias" "unset")
+  "Builtins whose point is their effect on the rest of the script.")
+
+(defun bash-backend-just--stateful-command-p (words)
+  "Non-nil if the command WORDS affects the shell that runs it.
+`exit' counts unless it is sure to fail, which stops a linewise recipe too."
+  (let ((args (mapcar (lambda (w) (and (cl-every (lambda (p) (eq (car p) :lit)) (cdr w))
+                                       (mapconcat #'cadr (cdr w) "")))
+                      words)))
+    (when (equal (car args) "command") (pop args))
+    (pcase (car args)
+      ("exit" (not (string-match-p "\\`[1-9][0-9]?\\'" (or (cadr args) ""))))
+      ("printf" (equal (cadr args) "-v"))
+      (name (member name bash-backend-just--stateful-commands)))))
+
+(defun bash-backend-just--stateful-p (stmt)
+  "Non-nil if STMT leaves state behind that a later statement could need.
+Pipelines, subshells and background jobs keep theirs to themselves.  Raw
+text is opaque, so it is assumed to."
+  (pcase stmt
+    (`(:cmd ,words ,_) (bash-backend-just--stateful-command-p words))
+    (`(,(or :seq :and :or :not) . ,stmts) (cl-some #'bash-backend-just--stateful-p stmts))
+    (`(:redirect ,s ,_) (bash-backend-just--stateful-p s))
+    (`(:test ,items) (member '(:op "=~") items)) ; sets BASH_REMATCH
+    (`(,(or :pipe :arith-test :subshell :background :comment :unwind) . ,_) nil)
+    ;; Assignments, functions, raw text, and control flow holding who knows what.
+    (_ t)))
+
+(defun bash-backend-just--linewise (body &optional forced)
+  "Return BODY as one line per statement, or a string saying why it cannot be.
+FORCED non-nil means the recipe asked for this, so do not object to a
+statement whose effects end with its line."
   (let ((out nil))
     (catch 'no
+      (unless forced
+        (when-let* ((s (cl-find-if #'bash-backend-just--stateful-p
+                                   (butlast (bash-backend-just--statements body)))))
+          (throw 'no (format "%s may carry state between lines" (car s)))))
       (dolist (s (bash-backend-just--statements body))
         (unless (memq (car s) bash-backend-just--line-kinds)
           (throw 'no (format "%s carries state between lines" (car s))))
         (let ((lines (let ((bash-backend-bash--counter 0)) (bash-backend-bash--stmt s))))
-          (when (cdr lines)
+          (when (or (cdr lines) (string-search "\n" (car lines)))
             (throw 'no (format "%s spans lines" (car s))))
           ;; just reads leading @ and - as its own prefixes, and a
           ;; trailing backslash as a line continuation.
@@ -158,7 +198,7 @@ runs in its own shell, so they would be gone by the next line.")
     (let* ((strategy (plist-get flags :strategy))
            (rest (assq 'rest params))
            (lines (and (not rest) (not (eq strategy 'script))
-                       (bash-backend-just--linewise body))))
+                       (bash-backend-just--linewise body (eq strategy 'linewise)))))
       (cond
        ((and (listp lines) (not (eq strategy 'script)) (not rest))
         (cons 'linewise lines))
